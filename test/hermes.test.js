@@ -290,6 +290,17 @@ test('hook as hermes: a multimodal turn routes on its text parts', () => {
   } finally { s.cleanup(); }
 });
 
+test('hook as hermes: a long brief gets the suggest line but no hints, and suggest still answers for it', () => {
+  const s = hookSetup([['a-skill', 'alpha']]);
+  try {
+    const brief = `You are a worker. alpha ${'word '.repeat(400)}`;
+    const ctx = contextOf(runHook(turn(brief, '20261203_120000_ab12cd'), { HOME: s.home }, s.cwd, ['hermes']));
+    assert.doesNotMatch(ctx, /a-skill/);
+    assert.match(ctx, / hermes suggest 20261203_120000_ab12cd "/);
+    assert.match(contextOf(runHook(turn('alpha', '20261203_120000_ab12cd'), { HOME: s.home }, s.cwd, ['hermes'])), /a-skill/);
+  } finally { s.cleanup(); }
+});
+
 test('hook as hermes: session memory and the suggest line, per Hermes session', () => {
   const s = hookSetup([['a-skill', 'alpha']]);
   try {

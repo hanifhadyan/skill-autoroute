@@ -4,7 +4,7 @@ import { join, dirname } from 'node:path';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, copyFileSync, symlinkSync, rmSync, realpathSync, utimesSync } from 'node:fs';
 import { fakeHome, runHook } from './helpers.js';
 import { spawnSync } from 'node:child_process';
-import { route as realRoute, merge, staleCount, resolveProject, hasNestedQuantifier, wordsPattern } from '../hook/route.js';
+import { route as realRoute, pick, pickForPrompt, merge, staleCount, resolveProject, hasNestedQuantifier, wordsPattern } from '../hook/route.js';
 
 const GEN = '2026-10-28T10:00:00Z';
 // Unit tests use fake paths: every file exists, nothing is newer than the table, roots are empty.
@@ -84,6 +84,14 @@ test('only the first 20000 characters are matched', () => {
   const t = { version: 1, generatedAt: GEN, skills: [sk('a', [['needle']])] };
   assert.ok(route('x'.repeat(19990) + 'needle', t));
   assert.equal(route('x'.repeat(20000) + 'needle', t), null);
+});
+
+test('the prompt hook gives no hints to a prompt longer than 1500 characters; pick itself still matches it', () => {
+  const t = { version: 1, generatedAt: GEN, skills: [sk('a', [['needle']])] };
+  const at = (n) => 'needle' + ' x'.repeat((n - 6) / 2);
+  assert.deepEqual(pickForPrompt(at(1500), t, { fs: FAKE }).names, ['a']);
+  assert.equal(pickForPrompt(at(1502), t, { fs: FAKE }), null);
+  assert.deepEqual(pick(at(1502), t, { fs: FAKE }).names, ['a']);
 });
 
 test('a 240 KB prompt finishes under 500 ms', () => {
@@ -319,7 +327,7 @@ test('untrusted project table: (a+)+$ skipped quickly, ~/.ssh path skipped, name
     s.projSkill('.claude/skills/ok/SKILL.md');
     mkdirSync(join(s.cwd, '~/.ssh'), { recursive: true });
     writeFileSync(join(s.cwd, '~/.ssh/id_rsa'), 'key');
-    const r = runHook(input('a'.repeat(19999) + '!'), { HOME: s.home }, s.cwd);
+    const r = runHook(input('a'.repeat(1499) + '!'), { HOME: s.home }, s.cwd);
     assert.ok(r.ms < 1000, `${r.ms} ms`);
     const out = ctxOf(r);
     assert.ok(!out.includes('slow') && !out.includes('id_rsa'), out);

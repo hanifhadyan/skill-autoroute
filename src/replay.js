@@ -2,7 +2,7 @@
 // Local only: no model call, no network, and the report holds skill names and counts, never prompt text.
 import { statSync, realpathSync, existsSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
-import { pick, isHermesNotice } from '../hook/route.js';
+import { pickForPrompt, isHermesNotice } from '../hook/route.js';
 import { hermesHome } from './tools/hermes.js';
 import { num } from './usage.js';
 
@@ -75,7 +75,7 @@ export function replay(table, sessions, { tool = 'hermes', fs = cachedFs() } = {
     const hinted = new Set(); // the hook names a skill once per session
     for (const p of s.prompts) {
       g.prompts++;
-      const names = pick(p, table, { tool, base: s.cwd, skip: hinted, fs, rank: '' })?.names ?? [];
+      const names = pickForPrompt(p, table, { tool, base: s.cwd, skip: hinted, fs, rank: '' })?.names ?? [];
       if (names.length) g.hintedPrompts++;
       for (const n of names) hinted.add(n);
     }

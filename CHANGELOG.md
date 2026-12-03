@@ -6,7 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 Each release on GitHub uses the notes from its section below.
 
-## [Unreleased]
+## [0.12.0] - 2026-12-03
+
+### Changed
+
+- A prompt longer than 1,500 characters gets no hints from the hook. Such a prompt is a brief or a paste, for example
+  the brief an orchestrator gives a worker agent, and it matches most rules by its size alone. In one user's recorded
+  Hermes history (1,592 worker sessions) this cut the hints for worker briefs from 3,871 to 28; agents had opened 8%
+  of those. In the same user's own sessions, hints fell from 668 to 547 and the share the agent opened rose from 58%
+  to 67%; the share of opened skills that had a hint fell from 66% to 62%. `suggest` is unchanged and still reads
+  up to 20,000 characters, and the session still gets the `suggest` line.
 
 ### Added
 
