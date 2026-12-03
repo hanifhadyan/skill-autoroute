@@ -56,6 +56,7 @@ relaying the output. You do not do any of the work yourself.
 - New or changed skills: `npx skill-autoroute regenerate`.
 - Hook state and stale skills: `npx skill-autoroute status`.
 - Token cost of the hook: `npx skill-autoroute tokens`.
+- Which rules fire too often or miss, from recorded Hermes prompts: `npx skill-autoroute replay` (read-only).
 - Remove it: `npx skill-autoroute uninstall`.
 
 Report exactly what the CLI printed. If a command fails, show the error and stop.

@@ -307,6 +307,27 @@ List the acceptable skills in `expect`; an empty list marks a prompt that should
 - **recall@3**: the share of expected skills that appear in the hints.
 - **no-match false positives**: the share of empty-`expect` prompts that still got a hint.
 
+### Replay your real prompts (Hermes)
+
+Labeled cases show what you thought of. Your own history shows what really happens:
+
+```bash
+npx skill-autoroute replay
+```
+
+It runs every prompt in your Hermes session store through the table as it is now and compares the hints with the
+skills the agent opened in that session (loaded with `skill_view`, or read as `SKILL.md`). It only reads; it makes no
+model call and no network call, and it prints skill names and counts, never prompt text. Interactive sessions and
+one-shot runs (`hermes -q`, worker agents) are reported apart, because long worker briefs match far more rules.
+
+Per skill it lists **hinted**, **opened**, **not opened** and **opened, no hint**. A high "not opened" count marks a
+rule that fires too often. "Opened, no hint" marks a rule that misses: add own words for it. Edit a rule, run
+`replay` again, and compare. A hint asks the agent to open the skill, so an obeyed wrong hint still counts as opened:
+read the "opened" share as an upper limit. A skill that a standing instruction loads in every session shows up under
+"opened, no hint"; that is not a routing miss.
+
+It needs Node 22.13 or newer. Claude Code and Codex transcripts are not replayed yet.
+
 ### Results so far
 
 Measured on 2026-11-10 on one setup (227 skills). Higher is better.
@@ -380,6 +401,7 @@ npx skill-autoroute install --model triggers=haiku
 | `words [<skill> [add|remove <word>...]]` | Your own trigger words for a skill. Without a skill, lists all of them. |
 | `status`             | Tools, hook state, skill counts, changed skills                |
 | `tokens`             | Hint size per skill and usage log summary                      |
+| `replay`             | Run your recorded Hermes prompts through the table and compare the hints with the skills the agent opened. Writes nothing. |
 | `bench`              | Measure the hook's real token cost                             |
 | `uninstall`          | Remove the hook, the table and the hook copy                   |
 
