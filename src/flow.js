@@ -12,6 +12,7 @@ import { aiScan, mergeScan } from './scan/ai.js';
 import { candidateGroups, aiDedupe, MAX_GROUP } from './dedupe.js';
 import { aiTriggers, keywordRules, TRIGGER_PROMPT, RULES_VERSION, genericMatch } from './triggers.js';
 import { estimate, Recorder, formatReport, writeReport, hookReport, num } from './usage.js';
+import { hermesSessions, replay as replaySessions, formatReplay } from './replay.js';
 import { readTable, writeTable, mergeTables } from './table.js';
 import { pickModel } from './models.js';
 import { routesPath, reportPath, hookCopyPath, logPath } from './paths.js';
@@ -570,6 +571,14 @@ export function tokens(o, ui) {
   let log = '';
   try { log = readFileSync(logPath(), 'utf8'); } catch { /* no log yet */ }
   ui.log(showLines(hookReport(table, log)));
+}
+
+// Read-only: recorded Hermes prompts against the user table. Prints skill names and counts, never prompt text.
+export async function replay(o, ui) {
+  const p = routesPath('user');
+  const table = readTable(p);
+  if (!table) throw new Error(`no table at ${show(p)}; run install first`);
+  ui.log(showLines(formatReplay(replaySessions(table, await hermesSessions()))));
 }
 
 const SAMPLES = [

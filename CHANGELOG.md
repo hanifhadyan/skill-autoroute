@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 Each release on GitHub uses the notes from its section below.
 
+## [Unreleased]
+
+### Added
+
+- `replay`: runs the prompts in your Hermes session store through the table as it is now and compares the hints with
+  the skills the agent opened in each session. Per skill it shows hinted, opened, not opened, and opened with no hint,
+  with interactive sessions and one-shot runs apart. It only reads, makes no model call, and prints skill names and
+  counts, never prompt text. Needs Node 22.13 or newer.
+
 ## [0.11.2] - 2026-11-17
 
 ### Fixed
