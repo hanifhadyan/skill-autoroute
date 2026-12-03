@@ -8,6 +8,10 @@ import { createRequire } from 'node:module';
 
 const MAX_PROMPT = 20000; // defence in depth against a slow pattern
 const MAX_HINTS = 3;
+// A prompt longer than this is a brief or a paste, not a request: an orchestrator's worker brief, a document, a log.
+// It holds so many words that most rules fit it, and in recorded sessions agents opened under one in ten of the
+// skills hinted for such prompts. It gets no hints from the hook; `suggest` still answers for it.
+const MAX_HINTED = 1500;
 const MAX_PATTERN = 300; // same limit as src/validate.js
 const MAX_NAME = 100;
 const MAX_WORDS = 20; // own trigger words per skill (`skill-autoroute words`)
@@ -217,6 +221,9 @@ export function pick(prompt, table, { tool, base, skip, fs = FS, rank = process.
 
 export const route = (prompt, table, opts) => pick(prompt, table, opts)?.out ?? null;
 
+// What the prompt hook hints for a prompt the user sent: `pick`, but nothing for a long prompt.
+export const pickForPrompt = (prompt, table, opts) => (String(prompt).length > MAX_HINTED ? null : pick(prompt, table, opts));
+
 const load = (p) => {
   try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; }
 };
@@ -417,7 +424,7 @@ function main(self) {
     if (!table) return;
     const file = sessionFile(udir, tool, sid);
     const known = file && remembered(file);
-    const hit = pick(prompt, table, { tool, base, skip: known ?? undefined });
+    const hit = pickForPrompt(prompt, table, { tool, base, skip: known ?? undefined });
     // Told once per session: later prompts and resumed rounds already have this line in context.
     const tell = file && !known
       ? `To find skills for a new sub-task later in this session, run: node ${JSON.stringify(self)}${tool ? ` ${tool}` : ''} suggest ${sid} "<what you will do next>"`

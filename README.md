@@ -318,7 +318,8 @@ npx skill-autoroute replay
 It runs every prompt in your Hermes session store through the table as it is now and compares the hints with the
 skills the agent opened in that session (loaded with `skill_view`, or read as `SKILL.md`). It only reads; it makes no
 model call and no network call, and it prints skill names and counts, never prompt text. Interactive sessions and
-one-shot runs (`hermes -q`, worker agents) are reported apart, because long worker briefs match far more rules.
+one-shot runs (`hermes -q`, worker agents) are reported apart. Like the hook, it gives no hints to a prompt longer than
+1,500 characters.
 
 Per skill it lists **hinted**, **opened**, **not opened** and **opened, no hint**. A high "not opened" count marks a
 rule that fires too often. "Opened, no hint" marks a rule that misses: add own words for it. Edit a rule, run
@@ -472,6 +473,9 @@ trusted project's `.hermes/skills` and `.agents/skills`.
   the user message. No match prints nothing.
 - **Subagents:** a second entry on `subagent_start` records each `delegate_task` child's session id, and the child's
   turns get no hints. The parent already chose the work.
+- **Long prompts:** a prompt longer than 1,500 characters gets no hints, on every tool. Such a prompt is a brief or a
+  paste (a worker brief from an orchestrator, a document, a log), and it matches most rules by its size alone. The
+  session still gets the `suggest` line, so the agent can ask with a short description of the work.
 - **Gateway notices:** turns Hermes itself sends (a finished background process or delegation, marked
   `[INTERNAL NOTIFICATION`) get no hints.
 - **Config:** the first change backs up `config.yaml` to `config.yaml.bak-skill-autoroute`. Other hooks stay as they are.
@@ -485,7 +489,7 @@ trusted project's `.hermes/skills` and `.agents/skills`.
 - Every pattern passes a compile test and a timing test at install time.
 - Project tables can arrive with a clone, so the hook re-checks them. It skips risky patterns and entries outside the
 project, and it cleans skill names.
-- It reads at most 20,000 characters of the prompt.
+- A prompt longer than 1,500 characters gets no hints; `suggest` reads up to 20,000 characters.
 - `SKILL_AUTOROUTE_DISABLE=1` turns it off. `SKILL_AUTOROUTE_DEBUG=1` prints errors. `SKILL_AUTOROUTE_RANK=score` ranks hints by score (own words, rules that fit, pattern specificity) instead of the static priority number. Opt-in: on a synthetic corpus it raised precision@1, but on a hand-labeled set of real skills it made no difference.
 
 </details>
