@@ -292,17 +292,21 @@ async function prelude(o, ui) {
   return { scope, tools, ctx, skills, roots, ignored };
 }
 
-function dryRun(ctx, skills, ui) {
-  const statics = skills.filter((s) => scanStatic(s).verdict !== 'block');
+// `--dry-run`: what the AI steps would cost, with no AI call for them and nothing written.
+// `steps` is [step, items] per AI step the command would run; `basis` says where the per-call overhead comes from.
+function dryRun(ctx, steps, basis, ui) {
   ui.log('Dry run: estimates only, nothing written.');
   if (!ctx.ai) { ui.log('AI helper: none. No AI calls; triggers come from keywords (lower quality).'); return; }
-  for (const [step, items] of [['scan', skills], ['dedupe', candidateGroups(skills)], ['triggers', statics]]) {
+  for (const [step, items] of steps) {
     const e = estimates(step, items, ctx.overhead, ctx.cacheOverhead);
     const m = pickModel(ctx.aiName, step, ctx.overrides);
     ui.log(`${step}: ${num(calls(step, items.length))} calls, ${m.model ?? 'codex default'}/${m.effort}, est input ${num(e.input)}, est cache-read ${num(e.cacheRead)}, est output ${num(e.output)} tokens`);
   }
-  ui.log('est = estimate (characters / 4 plus the measured input and cache-read per call); the probe above was 1 real call.');
+  ui.log(`est = estimate (characters / 4 plus the measured input and cache-read per call); ${basis}.`);
 }
+
+const unblocked = (skills) => skills.filter((s) => scanStatic(s).verdict !== 'block');
+const PROBED = 'the probe above was 1 real call';
 
 function summary(ctx, gen, notes, ui) {
   if (gen.rejected.length) ui.log(`rejected patterns:\n${gen.rejected.map((r) => `  ${show(r.name)}: ${show(r.pattern)} (${show(r.error)})`).join('\n')}`);
@@ -316,7 +320,7 @@ function summary(ctx, gen, notes, ui) {
 
 export async function install(o, ui) {
   const { scope, tools, ctx, skills, roots, ignored } = await prelude(o, ui);
-  if (o.dryRun) return dryRun(ctx, skills, ui);
+  if (o.dryRun) return dryRun(ctx, [['scan', skills], ['dedupe', candidateGroups(skills)], ['triggers', unblocked(skills)]], PROBED, ui);
   preflight(scope, tools); // fail before spending AI calls
   const scans = await runScans(skills, ctx, ui);
   const before = readTable(routesPath(scope));
@@ -342,6 +346,7 @@ export async function install(o, ui) {
 
 export async function scan(o, ui) {
   const { ctx, skills } = await prelude(o, ui);
+  if (o.dryRun) return dryRun(ctx, [['scan', skills], ['dedupe', candidateGroups(skills)]], PROBED, ui);
   printRows(buildRows(skills, await runScans(skills, ctx, ui), await runDedupe(skills, ctx, ui)), ui);
   summary(ctx, { rejected: [], fellBack: [] }, [], ui);
 }
@@ -364,6 +369,9 @@ export async function regenerate(o, ui) {
   const outdated = old.generator?.rules !== RULES_VERSION;
   const bare = skills.filter((s) => !fresh.includes(s) && was(s).enabled && (outdated || !was(s).patterns?.length));
   ui.log(`skills: ${skills.length}, new or changed: ${fresh.length}, ${outdated ? 'rules from an older version' : 'enabled without rules'}: ${bare.length}`);
+  const keep = (s) => !edited(was(s)); // rules the user edited are not rewritten
+  // The scan decides which changed skills stay on, so the estimate counts every changed skill that was on or is new.
+  if (o.dryRun) return dryRun(ctx, [['scan', fresh], ['triggers', [...unblocked(fresh).filter((s) => was(s)?.enabled !== false && keep(s)), ...bare.filter(keep)]]], 'the per-call numbers are from the last install', ui);
   const rows = buildRows(fresh, await runScans(fresh, ctx, ui)).map((r) => {
     const w = was(r.skill);
     if (!w) return r;
@@ -374,7 +382,6 @@ export async function regenerate(o, ui) {
     else if (kept) ui.log(`${n} stays on: you turned it on with the same findings before`);
     return { ...r, enabled: Boolean(w.enabled) && !off, dup: w.duplicateOf ? { of: w.duplicateOf } : undefined };
   });
-  const keep = (s) => !edited(was(s)); // rules the user edited are not rewritten
   const gen = await generate([...rows.filter((r) => r.enabled && keep(r.skill)).map((r) => r.skill), ...bare.filter(keep)], ctx, ui);
   const byPath = new Map(rows.map((r) => [r.skill.skillPath, entry(r, gen, scope)]));
   for (const s of bare) {

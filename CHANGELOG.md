@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 Each release on GitHub uses the notes from its section below.
 
+## [Unreleased]
+
+### Fixed
+
+- `regenerate --dry-run` ran for real: it called the AI and wrote the table. It now prints the estimated scan and
+  trigger calls for the changed skills, makes no AI call and writes nothing. `scan --dry-run` also stops after the
+  estimate (it still makes the one login check call).
+
 ## [0.12.0] - 2026-12-04
 
 ### Changed
