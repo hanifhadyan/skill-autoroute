@@ -248,6 +248,29 @@ test('install --dry-run --ai claude writes nothing, makes only the probe call, p
   } finally { s.cleanup(); }
 });
 
+test('regenerate --dry-run and scan --dry-run write nothing and run no scan, dedupe or trigger call', () => {
+  const s = setup();
+  try {
+    assert.equal(s.run('install', '--yes', '--tools', 'claude', '--ai', 'claude').code, 0);
+    writeFileSync(join(s.skills, 'vibe-security', 'SKILL.md'), '---\nname: vibe-security\ndescription: Changed. Use when reviewing oauth.\n---\nNew body.\n');
+    const before = snapshot(s.home);
+    const n = s.readCalls().length;
+    const g = s.run('regenerate', '--dry-run');
+    assert.equal(g.code, 0, g.out);
+    assert.match(g.out, /new or changed: 1/);
+    assert.match(g.out, /Dry run: estimates only, nothing written\./);
+    assert.match(g.out, /scan: 1 calls?,.* est input/);
+    assert.match(g.out, /triggers: 1 calls?,/);
+    assert.deepEqual(s.readCalls().slice(n), []);
+    const c = s.run('scan', '--dry-run', '--tools', 'claude', '--ai', 'claude');
+    assert.equal(c.code, 0, c.out);
+    assert.match(c.out, /scan: \d+ calls?,/);
+    assert.doesNotMatch(c.out, /triggers:/);
+    assert.deepEqual(s.readCalls().slice(n).map((x) => x.kind), ['probe']);
+    assert.deepEqual(snapshot(s.home), before);
+  } finally { s.cleanup(); }
+});
+
 test('second install --yes leaves one hook entry; set flips enabled; uninstall restores settings', () => {
   const s = setup();
   try {
