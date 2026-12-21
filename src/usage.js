@@ -64,7 +64,7 @@ function parseLog(lines) {
     const [time, count, chars, ...rest] = String(l).split('\t');
     const day = /^\d{4}-\d{2}-\d{2}T/.test(time ?? '') && !Number.isNaN(Date.parse(time)) ? time.slice(0, 10) : null;
     if (!day || rest.length || !/^\d+$/.test(count ?? '') || !/^\d+$/.test(chars ?? '')) continue;
-    fires.push({ day, chars: Number(chars) });
+    fires.push({ day, count: Number(count), chars: Number(chars) });
   }
   return fires;
 }
@@ -85,10 +85,12 @@ export function hookReport(table, logLines) {
     return out.join('\n');
   }
   const days = new Set(fires.map((f) => f.day)).size;
+  const counts = [0, 1, 2, 3].map((n) => fires.filter((f) => f.count === n).length);
   const total = fires.reduce((a, f) => a + f.chars, 0);
   const round1 = (n) => Math.round(n * 10) / 10;
   out.push(
     `Usage log: ${num(fires.length)} fires over ${num(days)} active days, ${round1(fires.length / days)} fires per active day`,
+    `  fires by number of skills: ${counts.map((count, n) => `${n}: ${num(count)}`).join(', ')} (0 = suggest line only)`,
     `  average added: ${num(Math.round(total / fires.length))} chars per fire (~${num(tokens(total / fires.length))} tokens, estimate)`,
     `  average added: ${num(Math.round(total / days))} chars per active day (~${num(tokens(total / days))} tokens, estimate)`,
   );

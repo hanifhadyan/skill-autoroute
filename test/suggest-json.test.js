@@ -144,3 +144,15 @@ test('text mode is unchanged', () => {
     assert.equal(run(s, ['claude', 'suggest', 's1', 'zzz']).stdout, 'No skill fits.\n');
   } finally { s.cleanup(); }
 });
+
+test('suggest explains weak, negated and over-limit matches without remembering them', () => {
+  const s = setup([sk('vague', [['add']]), sk('ship', [['deploy']]), sk('db', [['add', 'column']]), sk('docs', [['readme']])]);
+  try {
+    const r = ask(s, ctx('add a column; update readme; do not deploy', { session_id: 'x', policy: { max_skills: 1 } }));
+    assert.deepEqual(r.selected.map((d) => d.id), ['db']);
+    assert.deepEqual(r.suppressed, [
+      { id: 'vague', reason_code: 'generic' }, { id: 'ship', reason_code: 'negated' }, { id: 'docs', reason_code: 'hint_limit' },
+    ]);
+    assert.deepEqual(ask(s, ctx('deploy and readme', { session_id: 'x' })).selected.map((d) => d.id), ['docs', 'ship']);
+  } finally { s.cleanup(); }
+});

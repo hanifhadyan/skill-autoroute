@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 Each release on GitHub uses the notes from its section below.
 
+## [0.13.0] - 2026-12-21
+
+Adaptive matching is now the default. On the 56 bundled synthetic cases, the exact set of skills matched in
+52 cases, up from 36 with v0.12.1. Total suggestions fell from 68 to 53. Try `npx skill-autoroute@0.13.0 preview "your prompt"`
+against your own table before refreshing your installed hook.
+
+### Added
+
+- `preview <prompt>` shows hints, reasons and estimated size for each tool without writing session memory.
+- `SKILL_AUTOROUTE_MAX_HINTS=1|2|3` caps hints per prompt or suggestion. `tokens` and `npm run eval` report hint counts.
+- `exclude` blocks individual skills on literal phrases. `SKILL_AUTOROUTE_MAX_CHARS` limits the rendered hint.
+- Optional adaptive matching: `SKILL_AUTOROUTE_ALIASES=1` for common Indonesian/English task phrases and
+  `SKILL_AUTOROUTE_CONTEXT=1` for stack-aware ranking on prompts and follow-ups.
+- `replay --tune` highlights rules and possible trigger phrases for manual review, locally and without edits.
+- `npm run eval:versions` compares tagged hooks on the public fixtures. The evaluator now reports exact skill sets
+  and `--misses` lists extra and missed skills per case.
+
+### Changed
+
+- Adaptive matching filters generic actions and direct negations, tolerates formatting differences and ranks specific
+  matches ahead of single keywords. `SKILL_AUTOROUTE_RANK=priority` restores the previous matcher. Replay now uses
+  the same settings as the hook. JSON suggestions explain suppressed matches, including the hint limit.
+- Trigger rules version 6: keep useful keywords alongside rejected ones, recognize more description and noun forms,
+  and request more natural task phrasings from the AI helper. Fixed a backspace in a regex example. Check
+  `regenerate --dry-run` before rebuilding older rules.
+
 ## [0.12.1] - 2026-12-04
 
 ### Fixed

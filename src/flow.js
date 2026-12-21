@@ -17,7 +17,7 @@ import { readTable, writeTable, mergeTables } from './table.js';
 import { pickModel } from './models.js';
 import { routesPath, reportPath, hookCopyPath, logPath } from './paths.js';
 import { installHookCopy, hookCommand, checkConfig } from './tools/hookconfig.js';
-import { route, staleCount, resolveProject, wordsPattern } from '../hook/route.js';
+import { pickForPrompt, hintLimit, MAX_HINTED, staleCount, resolveProject, wordsPattern } from '../hook/route.js';
 
 export const ADAPTERS = { claude, codex, hermes };
 // Tools whose CLI can run the AI helper steps (Hermes routes prompts but has no schema-checked headless mode).
@@ -37,7 +37,7 @@ const size = (f) => { try { return statSync(f).size; } catch { return 0; } };
 // Project tables store paths relative to the project root so the folder can move or be cloned (the hook resolves them).
 const keyOf = (scope) => (p) => (scope === 'project' ? relative(process.cwd(), p).split(sep).join('/') : p);
 const forHook = (scope, t) => (scope === 'project' ? resolveProject(t, process.cwd()) : t);
-const NO_HINT = '(no hints for this prompt: no checked skill has a rule whose words all appear in it. Rules match whole words, so a typo or a word the rules do not list gives no hint.)';
+
 const AI_NOTE = 'AI flagged this (details in the install output)';
 
 // Non-interactive ui: every prompt takes its default; AI steps run (spec: --yes never prompts).
@@ -335,7 +335,7 @@ export async function install(o, ui) {
   while (!ui.yes) {
     const p = await ui.text('Preview: type a prompt to see its hints (empty to finish)');
     if (!p) break;
-    ui.log(show(route(p, forHook(scope, table)) ?? NO_HINT));
+    previewTable(p, forHook(scope, table), tools, ui);
   }
   const notes = write(scope, table, tools, ctx);
   if (tools.filter((t) => ADAPTERS[t].hookConfig(scope)).every((t) => selfTest(scope, t))) ui.log('self-test: hook ran and its output has the right shape');
@@ -406,8 +406,13 @@ export async function regenerate(o, ui) {
 
 // Own trigger words belong to the user: a rebuilt table takes them over by skill path.
 function keepWords(table, old) {
-  const words = new Map((old?.skills ?? []).filter((s) => Array.isArray(s.words) && s.words.length).map((s) => [s.path, s.words]));
-  for (const s of table.skills) if (words.has(s.path)) s.words = words.get(s.path);
+  const saved = new Map((old?.skills ?? []).map((s) => [s.path, s]));
+  for (const s of table.skills) {
+    for (const key of ['words', 'exclude']) {
+      const list = saved.get(s.path)?.[key];
+      if (Array.isArray(list) && list.length) s[key] = list;
+    }
+  }
 }
 
 // Rules the user edited in routes.json (they no longer match the stored hash) survive a rebuild, with their priority.
@@ -425,31 +430,36 @@ export function keepEdited(table, old, ui) {
 
 const MAX_OWN_WORDS = 20;
 const MAX_OWN_WORD = 60;
-export function setWords(o, ui, name, action, ...words) {
+export const setWords = (o, ui, ...args) => editPhrases('words', o, ui, ...args);
+export const setExclusions = (o, ui, ...args) => editPhrases('exclude', o, ui, ...args);
+function editPhrases(key, o, ui, name, action, ...words) {
+  const positive = key === 'words';
+  const label = positive ? 'own words' : 'exclusions';
   const p = routesPath(scopeOf(o));
   const t = readTable(p);
   if (!t) throw new Error(`no table at ${show(p)}; run install first`);
   if (!name) {
-    const own = t.skills.filter((s) => s.words?.length);
-    if (!own.length) ui.log('No own trigger words yet. Add some: npx skill-autoroute words <skill> add <word> [more words]');
-    for (const s of own) ui.log(`${show(s.name)}: ${s.words.map(show).join(', ')}`);
+    const own = t.skills.filter((s) => s[key]?.length);
+    if (!own.length) ui.log(`No ${label} yet. Add some: npx skill-autoroute ${key} <skill> add <word> [more words]`);
+    for (const s of own) ui.log(`${show(s.name)}: ${s[key].map(show).join(', ')}`);
     return;
   }
   const hits = t.skills.filter((s) => s.name === name);
   if (!hits.length) throw new Error(`no skill named "${show(name)}" in ${show(p)}`);
-  if (!action) return ui.log(`${show(name)}: ${hits[0].words?.map(show).join(', ') || 'no own words'}`);
-  if (!['add', 'remove'].includes(action) || !words.length) throw new Error('usage: skill-autoroute words [<skill> [add|remove <word> [more words]]]');
+  if (!action) return ui.log(`${show(name)}: ${hits[0][key]?.map(show).join(', ') || `no ${label}`}`);
+  if (!['add', 'remove'].includes(action) || !words.length) throw new Error(`usage: skill-autoroute ${key} [<skill> [add|remove <word> [more words]]]`);
   const clean = words.map((w) => w.trim().replace(/\s+/g, ' '));
   if (clean.some((w) => !w || w.length > MAX_OWN_WORD || /[\u0000-\u001f\u007f]/.test(w))) throw new Error(`each word or phrase must be 1 to ${MAX_OWN_WORD} characters of plain text`);
   for (const s of hits) {
-    const now = s.words ?? [];
+    const now = s[key] ?? [];
     const next = action === 'add' ? [...new Set([...now, ...clean])] : now.filter((w) => !clean.includes(w));
-    if (next.length > MAX_OWN_WORDS) throw new Error(`a skill can have at most ${MAX_OWN_WORDS} own words; ${show(name)} would have ${next.length}`);
-    if (next.length) s.words = next; else delete s.words;
+    if (next.length > MAX_OWN_WORDS) throw new Error(`a skill can have at most ${MAX_OWN_WORDS} ${label}; ${show(name)} would have ${next.length}`);
+    if (next.length) s[key] = next; else delete s[key];
   }
   writeTable(p, t);
-  const list = hits[0].words ?? [];
-  ui.log(`${show(name)}: ${list.map(show).join(', ') || 'no own words'}`);
+  const list = hits[0][key] ?? [];
+  ui.log(`${show(name)}: ${list.map(show).join(', ') || `no ${label}`}`);
+  if (!positive) return;
   const generic = list.length && genericMatch([wordsPattern(list)]);
   if (generic) ui.log(`Warning: these words also fire on ordinary replies such as "${generic}", so ${show(name)} will be hinted often.`);
   if (hits.every((s) => !s.enabled)) ui.log(`${show(name)} is off, so it gets no hints. Run: npx skill-autoroute set ${show(name)} on`);
@@ -545,7 +555,7 @@ export function list(o, ui, name) {
       lines.push('');
       for (const [label, value] of [
         ['Status', s.enabled ? 'on' : 'off'], ['Tools', tools(s)], ['Priority', s.priority ?? 50],
-        ['Path', s.path], ['Projects', s.projects?.map(show).join(', ')], ['Own words', s.words?.map(show).join(', ')],
+        ['Path', s.path], ['Projects', s.projects?.map(show).join(', ')], ['Own words', s.words?.map(show).join(', ')], ['Exclude', s.exclude?.map(show).join(', ')],
       ]) if (value !== undefined && value !== '') add(show(value), `  ${(label + ':').padEnd(11)}`, ' '.repeat(13));
       lines.push('');
       add('Rules (case-insensitive; OR between numbered rules):');
@@ -572,6 +582,38 @@ export function status(o, ui) {
   ui.log(`stale: ${staleCount(forHook(scope, mergeTables(t, null)))}${t.generatedAt ? ` (generated ${show(t.generatedAt)})` : ''}`);
 }
 
+// Show the actual hook hint separately from diagnostics. A preview has no session,
+// so it never consumes a hint, writes a log or adds the once-per-session suggest line.
+function previewTable(prompt, table, tools, ui) {
+  for (const tool of tools) {
+    const suppressed = [];
+    const hit = pickForPrompt(prompt, table, { tool, base: process.cwd(), suppressed });
+    const chars = hit?.out.length ?? 0;
+    const lines = [`${tool}: ${hit?.count ?? 0}/${hintLimit()} skills, ${chars} chars (~${Math.ceil(chars / 4)} tokens)`];
+    if (prompt.length > MAX_HINTED) lines.push(`Prompt exceeds ${MAX_HINTED} characters; use suggest with a short description.`);
+    else if (!hit) lines.push('No skill fits.');
+    else {
+      lines.push(showLines(hit.out));
+      for (const d of hit.detail) lines.push(`  ${show(d.name)}: ${d.own ? 'own words' : `rule ${d.rule}`} (${d.scope})${d.alias ? ' via alias' : ''}${d.context ? `, ${d.context} stack` : ''}`);
+    }
+    for (const s of suppressed) lines.push(`  skipped ${s.id}: ${s.reason_code}`);
+    ui.log(lines.join('\n'));
+  }
+}
+
+export function preview(o, ui, ...args) {
+  const prompt = args.join(' ');
+  if (!prompt.trim()) throw new Error('preview needs a prompt');
+  const user = readTable(routesPath('user'));
+  const project = forHook('project', readTable(routesPath('project')));
+  if (!user && !project) throw new Error('no routing table; run install first');
+  const table = mergeTables(user, project);
+  const tools = o.tools ?? Object.keys(ADAPTERS).filter((tool) => table.skills.some((s) =>
+    (Array.isArray(s.tools) ? s.tools : [s.tool]).includes(tool)));
+  if (!tools.length) return ui.log('No tools in the routing table.');
+  previewTable(prompt, table, tools, ui);
+}
+
 export function tokens(o, ui) {
   const user = readTable(routesPath('user'));
   const table = o.project ? mergeTables(user, forHook('project', readTable(routesPath('project')))) : user;
@@ -585,7 +627,7 @@ export async function replay(o, ui) {
   const p = routesPath('user');
   const table = readTable(p);
   if (!table) throw new Error(`no table at ${show(p)}; run install first`);
-  ui.log(showLines(formatReplay(replaySessions(table, await hermesSessions()))));
+  ui.log(showLines(formatReplay(replaySessions(table, await hermesSessions(), { tune: o.tune }))));
 }
 
 const SAMPLES = [

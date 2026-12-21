@@ -4,7 +4,7 @@
 
 **Your agent has dozens of skills. This tells it which one fits the prompt you just typed.**
 
-For Claude Code, Codex and Hermes · No API key · Zero tokens when nothing matches
+For Claude Code, Codex and Hermes · No API key for routing · No model calls per prompt
 
 [![npm](https://img.shields.io/npm/v/skill-autoroute?color=cb3837&logo=npm)](https://www.npmjs.com/package/skill-autoroute)
 ![node](https://img.shields.io/badge/node-%E2%89%A520.12-339933?logo=node.js&logoColor=white)
@@ -15,13 +15,6 @@ For Claude Code, Codex and Hermes · No API key · Zero tokens when nothing matc
 
 ---
 
-## The problem
-
-You install many skills. Your agent sees a long list and still misses the right one. You end up typing
-"use the security skill" by hand.
-
-## The fix
-
 `skill-autoroute` adds a tiny hook that reads each prompt. When it sees a fit, it adds a hint line:
 
 ```text
@@ -31,7 +24,36 @@ hint ›  Skills that fit this work (read each SKILL.md before you start):
         vibe-security (/home/you/.claude/skills/vibe-security/SKILL.md).
 ```
 
-No match means no output and **0 extra tokens**. No AI runs at prompt time. The hook is plain regex matching in Node.
+No match means **0 extra hint tokens**. The first prompt of a session also gets a one-time `suggest` instruction. No AI runs at prompt time. The hook is plain regex matching in Node.
+
+---
+
+## Accuracy at a glance
+
+**52 of 56 requests got exactly the expected skills**, up from 36 with v0.12.1.
+The new matcher gave **15 fewer skill suggestions** across the same requests.
+
+| Same 56 cases, default settings | [v0.12.1](https://github.com/hanifhadyan/skill-autoroute/releases/tag/v0.12.1) | [v0.13.0 · adaptive](https://github.com/hanifhadyan/skill-autoroute/releases/tag/v0.13.0) |
+| :--- | ---: | ---: |
+| Right skill first (45 requests needing a skill) | 31/45 · 68.9% | **44/45 · 97.8%** |
+| Exact skill set, no extras or misses | 36/56 · 64.3% | **52/56 · 92.9%** |
+| False alarms (11 requests needing no skill) ↓ | 4/11 | **1/11** |
+| Total skills suggested ↓ | 68 | **53** |
+| Average characters added per request ↓ | 122.8 | **105.3** |
+
+**How many hints will I see?** The default ceiling is three. On this set the new matcher gave **0** skills
+11 times, **1** skill 38 times, **2** skills 6 times and **3** skills once.
+
+These are [synthetic cases](test/eval/corpus.json) with a [fixed 26-skill table](test/eval/table.json), not a
+blind test or a measure of whether the agent used a skill correctly. They helped tune the matcher. [Try your own prompts](#preview-and-tune-hints) before upgrading the installed hook.
+
+```bash
+# From a clone with Git tags, no API key or model required
+npm run eval:versions         # compare the tagged releases with this checkout
+npm run eval -- --misses     # see which skills were missing or extra, by case ID
+```
+
+[Quick start](#quick-start) · [Preview your own prompt](#preview-and-tune-hints) · [How we measured](#measure-accuracy)
 
 ---
 
@@ -74,7 +96,7 @@ against trigger patterns and never run. Output is one JSON line, always exit 0, 
 ```
 
 `status` is `ok`, `no_match` (`selected` is empty) or `error` (`{"schema_version":1,"status":"error","error":"bad_schema_version"}`; codes: `bad_args`, `unreadable`, `too_large`, `bad_json`, `not_object`, `bad_schema_version`).
-`reason_code` is `own_words` (the skill's own trigger words) or `pattern`; `scope` is `project` for a skill limited to project folders. `suppressed` lists matching skills left out as `seen_in_session`, `skip_list` or `duplicate_name`.
+`reason_code` is `own_words`, `pattern` or `alias` (opt-in); `scope` is `project` for a project table entry or a skill limited to project folders. `suppressed` lists matching skills left out as `seen_in_session`, `skip_list`, `duplicate_name`, `hint_limit`, `generic`, `negated`, `excluded` or `char_budget` (up to 20 entries).
 SKILL.md contents are never returned. On `ok`, the selected names go into the session memory like text-mode `suggest`.
 
 ---
@@ -218,54 +240,54 @@ codex-cli 0.164.0. Your numbers will differ.
 
 ---
 
-## Hint quality
+## Preview and tune hints
 
-A wrong hint costs tokens and teaches the agent to ignore hints, so the trigger rules aim for precise hints, not many
-hints. This table shows how often a hint was useful. It was measured on 1,616 real prompts from one developer's Claude
-Code history (148 skills); Sonnet graded 90 of them blind.
+**Upgrading to v0.13.0?** Preview your existing table first. Then check `npx skill-autoroute@0.13.0 regenerate --dry-run`. Running `regenerate` without `--dry-run` refreshes the
+installed hook and older generated rules and may call your configured AI helper.
 
-| Trigger rules                                        | Hints that were useful | Hint tokens per prompt |
-| ---------------------------------------------------- | ---------------------- | ---------------------- |
-| 0.2.0                                                | 36%                    | 12.9                   |
-| Broad single-word rules                              | 21%                    | 24.1                   |
-| **0.3.0 and later: task word plus object word**      | **59%**                | **10.8**               |
+```bash
+npx skill-autoroute@0.13.0 preview --tools claude "add a webhook endpoint and write a PR description"
+SKILL_AUTOROUTE_MAX_HINTS=1 npx skill-autoroute@0.13.0 preview --tools claude "add a webhook endpoint and write a PR description"
+```
 
-Broader rules doubled the hints, but most of the new ones were wrong. Since 0.10.0 the rule generator also asks for the
-task word and the object word to sit close together. On 1,136 prompts from one real history, useful hints rose from
-46% to about 55%, and about 80% of the earlier useful hints were kept (a different sample, so compare rows within one
-line only).
+`preview` merges the user and current project tables. It shows the skill count, characters and rough tokens
+(characters / 4), the actual hint, the matching rule number (see `list <skill>`) or own words, and skipped matches.
+Without `--tools` it reports separately for each tool in the table. This is a fresh prompt: no session memory,
+no first-turn `suggest` line, no writes and no model calls. It previews the CLI's matcher, not an older installed copy.
 
-<details>
-<summary>Full numbers for the 2026-10-28 measurement</summary>
+**Adaptive matching** is the default. Your own words come first. For regex rules:
 
-| Trigger rules                                | Precision | Relative recall | Useful / wrong hints | Hint tokens per prompt | Fixed check |
-| -------------------------------------------- | --------- | --------------- | -------------------- | ---------------------- | ----------- |
-| 0.2.0 (haiku)                                | 35.5%     | 50.0%           | 22 / 40              | 12.9                   | 10/13       |
-| Broad single-word rules (haiku)              | 21.0%     | 59.1%           | 26 / 98              | 24.1                   | 9/13        |
-| 0.3.0 and later (sonnet)                     | 59.1%     | 59.1%           | 26 / 18              | 10.8                   | 12/13       |
+- A generic action like “add”, “fix” or “buat” alone is not enough. It can still match as part of a rule
+  like “add” + “column”. The matcher looks past an excluded word for later alternatives in the same pattern.
+- Direct negations like “don't deploy” or “jangan deploy” suppress the immediately following match. This is not
+  full language understanding: another rule can still fire. Your own literal trigger words bypass these filters.
+- After a miss it also tries spaces in place of hyphens between letters and collapses extra spaces and tabs.
+- A phrase or two distinct clues in one rule outrank a single keyword. Among strong matches, a topic word shared
+  with the skill name helps break ties. A name alone never creates a match. Lower priority numbers win next, then name.
 
-Relative recall is the share of all useful hints that any version found. The fixed check has 13 prompts with a known
-answer, 5 of which must get no hint. Guessing the kind of work from the prompt (question, change, risky) to gate or add
-hints was also tested and made hints worse (F1 63.2 down to 55.7), so it is not used.
+The hook shows **0–3 skills**, not a fixed quota. Set `SKILL_AUTOROUTE_MAX_HINTS` to `1`, `2` or `3` in the
+**environment of the agent** to lower the ceiling. Invalid values use 3. JSON `policy.max_skills` can lower it further.
+Only skills actually shown enter session memory. With logging enabled, `tokens` reports the distribution per hook output;
+silent prompts aren't logged. To compare or roll back the matcher, set `SKILL_AUTOROUTE_RANK=priority` (original static
+ordering) or `SKILL_AUTOROUTE_RANK=score` (original rule-count scoring). Both use the original exact regex matching.
 
-</details>
+### Optional controls
 
-**Speed:** the hook starts in about 50 ms and the matching itself takes under 10 ms on a 227-skill table. A prompt with
-no matching skill adds no tokens.
+| Want to… | Set in the agent environment | Effect |
+| --- | --- | --- |
+| Limit the number of hints | `SKILL_AUTOROUTE_MAX_HINTS=1` | Return at most one skill. Use 2 or 3 for multi-task prompts. |
+| Limit the size of the hint | `SKILL_AUTOROUTE_MAX_CHARS=240` | Keep complete names and paths. Skip entries that won’t fit, then omit the stale-table note if necessary. |
+| Try Indonesian and English alternatives | `SKILL_AUTOROUTE_ALIASES=1` | After a miss, try a small built-in vocabulary, e.g. “tambahkan kolom” → “add column”. Direct matches come first. |
+| Prefer the relevant technology | `SKILL_AUTOROUTE_CONTEXT=1` | Break ties using a named stack, then the last hinted skill for follow-ups like “now add tests”, then project markers like `artisan` or `go.mod`. |
 
-Examples with 0.3.0 and later (0.4.0 added [your own trigger words](#your-own-trigger-words); the rules are the same):
+The character limit is a positive integer (no limit by default). It covers the rendered hint, **not** the first-turn
+`suggest` instruction or JSON envelope. Set it too low and even a single skill may not fit. The two optional matchers
+require adaptive ranking and an existing matching rule. They use no models, save no prompt text and are off by default.
 
-| Prompt                                | Hint                    |
-| ------------------------------------- | ----------------------- |
-| add a column to the users table       | `database-migrations`   |
-| make this landing page responsive     | `impeccable`            |
-| add a webhook endpoint to the API     | `api-design`            |
-| write a PR description                | `pr-description`        |
-| yes / continue / ok now ask the agent | no hint                 |
-
-When a rule misses a phrase you use, add [your own trigger words](#your-own-trigger-words).
-
----
+```bash
+# Try it for one prompt before changing your agent environment
+SKILL_AUTOROUTE_ALIASES=1 SKILL_AUTOROUTE_MAX_CHARS=240 npx skill-autoroute@0.13.0 preview "tambahkan kolom status"
+```
 
 ## Your own trigger words
 
@@ -286,26 +308,73 @@ npx skill-autoroute words no-ai-slop remove polish
   matched no skill (many non-English prompts, and plain phrasings like "write tests first") got a hint once the
   phrase was added as an own word.
 
+**Exclude a phrase.** When a skill fires in the wrong context, add a literal exception. An
+exception wins even over an own word, for that skill only. It checks the whole prompt, not just one clause.
+Use `--project` to edit the project table. Up to 20 exclusions per skill, 60 characters each; rebuilds keep them.
+
+```bash
+npx skill-autoroute@0.13.0 exclude deployment-patterns add "dry run only"
+npx skill-autoroute@0.13.0 preview "deploy to staging, dry run only"
+npx skill-autoroute@0.13.0 exclude deployment-patterns remove "dry run only"
+```
+
 ---
 
 ## Measure accuracy
+
+[Accuracy at a glance](#accuracy-at-a-glance) compares default matchers, not rule generation. `npm run eval:versions`
+checks the source fingerprint of each tagged hook before loading it, ignores local `SKILL_AUTOROUTE_*` overrides,
+and uses identical inputs for each run. The eight tested tags from **v0.9.0 to v0.12.1** all gave the same counts
+on these short cases. This does not test changes to setup, generated rules, long briefs or session memory.
+If a release is missing locally, run `git fetch --tags` first.
+
+**Inspect the four remaining failures:** [p08, p14 and p38](test/eval/corpus.json) get extra skills
+(deployment, performance and database migrations respectively); worker w03 misses API design.
+Use `npm run eval -- --misses` to see how this changes as you edit rules.
 
 The eval needs a clone of this repo (the `test/` folder is not in the npm package). It runs the hook's matcher on
 labeled prompts. It makes no model call and no network call.
 
 ```bash
 npm run eval                                                       # synthetic corpus and fixture table
+SKILL_AUTOROUTE_RANK=priority npm run eval                         # compare the previous matcher
+SKILL_AUTOROUTE_MAX_HINTS=1 npm run eval                           # compare a smaller hint budget
 npm run eval -- --table ~/.config/skill-autoroute/routes.json --corpus my-cases.json   # your own table and cases
 npm run eval -- --json out.json                                    # also write the numbers to a file
 ```
 
-A corpus is a JSON array of `{ "id", "kind": "prompt", "tool": "claude", "text", "expect": ["skill-name", ...] }`.
-List the acceptable skills in `expect`; an empty list marks a prompt that should get no hint. It reports:
+For example, put your own positive and negative cases in `my-cases.json`:
+
+```json
+[
+  { "id": "api", "kind": "prompt", "tool": "claude", "text": "add a webhook endpoint", "expect": ["api-design"] },
+  { "id": "chat", "kind": "prompt", "tool": "claude", "text": "go ahead", "expect": [] }
+]
+```
+
+List the expected skills in `expect`; an empty list marks a prompt that should get no hint. Optional `base` sets
+the project folder. The eval assumes skill files exist and no session memory. `kind: "prompt"` uses the 1,500-character
+hook limit; `kind: "worker"` uses the longer `suggest` limit. It reports:
 
 - **P@1**: how often the first hint is an expected skill.
 - **P@3**: the share of the (up to 3) hints that are expected.
 - **recall@3**: the share of expected skills that appear in the hints.
 - **no-match false positives**: the share of empty-`expect` prompts that still got a hint.
+- **Exact set**: all expected skills and no others, ignoring order. Includes correct silence.
+- **meanChars**, total skill hints and how many cases got 0, 1, 2 or 3 skills.
+
+The first three metrics average over prompts with expected skills only; no hints on those prompts scores zero. On the **56 bundled synthetic cases**
+(45 positive, 11 negative), using the same fixture rules:
+
+| Matcher | P@1 | P@3 | Recall@3 | False hints on negatives | Total skills | Mean chars |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Priority | 68.9% | 82.2% | 97.0% | 4/11 | 68 | 122.8 |
+| Score | 88.9% | 83.0% | 97.8% | 4/11 | 68 | 123.0 |
+| Adaptive | 97.8% | 95.6% | 97.8% | 1/11 | 53 | 105.3 |
+
+Adaptive showed no skills on 11 cases, one on 38, two on 6 and three on 1. A one-skill limit cut the total to
+45 but lowered recall to 91.9%. These cases informed the changes, not a blind test. In particular the fixture has
+an unusually broad brainstorming rule. Real tables can behave very differently; test your own prompts.
 
 ### Replay your real prompts (Hermes)
 
@@ -313,6 +382,7 @@ Labeled cases show what you thought of. Your own history shows what really happe
 
 ```bash
 npx skill-autoroute replay
+npx skill-autoroute@0.13.0 replay --tune  # show up to 10 candidates per session type
 ```
 
 It runs every prompt in your Hermes session store through the table as it is now and compares the hints with the
@@ -327,9 +397,54 @@ rule that fires too often. "Opened, no hint" marks a rule that misses: add own w
 read the "opened" share as an upper limit. A skill that a standing instruction loads in every session shows up under
 "opened, no hint"; that is not a routing miss.
 
+`--tune` gives you a review list, **not automatic edits**. It flags rules not followed by an open in at least
+three sessions and at least 75% of their hinted sessions. It also checks a fixed list of public task phrases.
+A phrase is suggested only if the skill was opened without a hint in at least three sessions, at least 80% of
+sessions containing the phrase, and at least twice the skill’s usual open rate. Only predefined phrases, skill
+names, rule references and counts are reported. A session can contain unrelated tasks; verify each suggestion
+with `preview` and your own labeled cases before using `words` or `exclude`.
+
 It needs Node 22.13 or newer. Claude Code and Codex transcripts are not replayed yet.
 
-### Results so far
+## Earlier measurements
+
+<details>
+<summary>2026-10-28 · How often a human request received a useful hint</summary>
+
+A wrong hint costs tokens and teaches the agent to ignore hints, so the trigger rules aim for precise hints, not many
+hints. This table shows how often a hint was useful. It was measured on 1,616 real prompts from one developer's Claude
+Code history (148 skills); Sonnet graded 90 of them blind.
+
+| Trigger rules                                        | Hints that were useful | Hint tokens per prompt |
+| ---------------------------------------------------- | ---------------------- | ---------------------- |
+| 0.2.0                                                | 36%                    | 12.9                   |
+| Broad single-word rules                              | 21%                    | 24.1                   |
+| **0.3.0: task word plus object word**      | **59%**                | **10.8**               |
+
+Broader rules doubled the hints, but most of the new ones were wrong. Since 0.10.0 the rule generator also asks for the
+task word and the object word to sit close together. On 1,136 prompts from one real history, useful hints rose from
+46% to about 55%, and about 80% of the earlier useful hints were kept (a different sample, so compare rows within one
+line only).
+
+<details>
+<summary>Full numbers for the 2026-10-28 measurement</summary>
+
+| Trigger rules                                | Precision | Relative recall | Useful / wrong hints | Hint tokens per prompt | Fixed check |
+| -------------------------------------------- | --------- | --------------- | -------------------- | ---------------------- | ----------- |
+| 0.2.0 (haiku)                                | 35.5%     | 50.0%           | 22 / 40              | 12.9                   | 10/13       |
+| Broad single-word rules (haiku)              | 21.0%     | 59.1%           | 26 / 98              | 24.1                   | 9/13        |
+| 0.3.0 (sonnet)                     | 59.1%     | 59.1%           | 26 / 18              | 10.8                   | 12/13       |
+
+Relative recall is the share of all useful hints that any version found. The fixed check has 13 prompts with a known
+answer, 5 of which must get no hint. Guessing the kind of work from the prompt (question, change, risky) to gate or add
+hints was also tested and made hints worse (F1 63.2 down to 55.7), so it is not used.
+
+</details>
+
+</details>
+
+<details>
+<summary>2026-11-10 · Close-together rules, custom words and score ranking</summary>
 
 Measured on 2026-11-10 on one setup (227 skills). Higher is better.
 
@@ -339,8 +454,8 @@ Measured on 2026-11-10 on one setup (227 skills). Higher is better.
 | Your own trigger words for missed phrases           | Right skill listed first, 35 hand-written prompts | 69%    | 93%   |
 | Score ranking (opt-in, `SKILL_AUTOROUTE_RANK=score`) | Right skill listed first, 35 hand-written prompts | 69%    | 69% (no change) |
 
-In short: fixing rules and adding your own words helps. Reordering the hints did not help on real skills. It helped
-only on the synthetic corpus, which is why it is off by default.
+In this earlier comparison, fixing rules and adding your own words helped. The optional `score` ranking helped
+only on the synthetic corpus. These older measurements did not test adaptive matching.
 
 <details>
 <summary>All measurements</summary>
@@ -367,6 +482,8 @@ What these numbers do not show:
 - The bundled corpus is synthetic. It shows direction, not how your skills will behave. Write 20 to 30 prompts of your
   own, with your own skill names, before you trust a change.
 - Labels are judgment calls. With about 35 prompts one case is worth about 3 points, so small differences are noise.
+
+</details>
 
 ---
 
@@ -398,11 +515,13 @@ npx skill-autoroute install --model triggers=haiku
 | `regenerate`         | Update triggers for new or changed skills, or for all skills after an update that changes how triggers are written. Keeps your choices. |
 | `scan`               | Scan and find duplicates only. Writes nothing.                 |
 | `list [<skill>]`     | Show a compact routing table, or one skill's paths, priority and numbered trigger rules. Supports `--tools` and `--project`. Writes nothing. |
-| `set <skill> on|off` | Turn one skill's hints on or off                               |
-| `words [<skill> [add|remove <word>...]]` | Your own trigger words for a skill. Without a skill, lists all of them. |
+| `set <skill> on\|off` | Turn one skill's hints on or off                               |
+| `words [<skill> [add\|remove <word>...]]` | Your own trigger words for a skill. Without a skill, lists all of them. |
+| `exclude [<skill> [add\|remove <phrase>...]]` | Literal phrases that prevent a hint for this skill. |
 | `status`             | Tools, hook state, skill counts, changed skills                |
+| `preview <prompt>`   | Show skill hints, size and match reasons without changing session memory. |
 | `tokens`             | Hint size per skill and usage log summary                      |
-| `replay`             | Run your recorded Hermes prompts through the table and compare the hints with the skills the agent opened. Writes nothing. |
+| `replay [--tune]`    | Run your recorded Hermes prompts through the table and compare the hints with the skills the agent opened. Writes nothing. |
 | `bench`              | Measure the hook's real token cost                             |
 | `uninstall`          | Remove the hook, the table and the hook copy                   |
 
@@ -490,7 +609,7 @@ trusted project's `.hermes/skills` and `.agents/skills`.
 - Project tables can arrive with a clone, so the hook re-checks them. It skips risky patterns and entries outside the
 project, and it cleans skill names.
 - A prompt longer than 1,500 characters gets no hints; `suggest` reads up to 20,000 characters.
-- `SKILL_AUTOROUTE_DISABLE=1` turns it off. `SKILL_AUTOROUTE_DEBUG=1` prints errors. `SKILL_AUTOROUTE_RANK=score` ranks hints by score (own words, rules that fit, pattern specificity) instead of the static priority number. Opt-in: on a synthetic corpus it raised precision@1, but on a hand-labeled set of real skills it made no difference.
+- `SKILL_AUTOROUTE_DISABLE=1` turns it off. `SKILL_AUTOROUTE_DEBUG=1` prints errors. See [Preview and tune hints](#preview-and-tune-hints) for ranking and hint limits.
 
 </details>
 

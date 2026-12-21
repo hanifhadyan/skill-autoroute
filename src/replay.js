@@ -2,7 +2,7 @@
 // Local only: no model call, no network, and the report holds skill names and counts, never prompt text.
 import { statSync, realpathSync, existsSync } from 'node:fs';
 import { join, basename, dirname } from 'node:path';
-import { pickForPrompt, isHermesNotice } from '../hook/route.js';
+import { pickForPrompt, isHermesNotice, MAX_HINTED, wordsPattern } from '../hook/route.js';
 import { hermesHome } from './tools/hermes.js';
 import { num } from './usage.js';
 
@@ -60,29 +60,96 @@ function cachedFs() {
   };
 }
 
+// Only ever suggest phrases from this public vocabulary. Do not mine or print arbitrary
+// n-grams from private sessions, even when they appear in many different prompts.
+const PHRASES = [
+  'add a column', 'add a migration', 'add an endpoint', 'add a webhook', 'database migration',
+  'write tests', 'add tests', 'tests first', 'unit tests', 'test cases', 'test plan', 'end to end',
+  'review the code', 'code review', 'review this pr', 'pull request', 'pr description', 'open a pr',
+  'create a pr', 'create a branch', 'git worktree', 'ci pipeline', 'deploy to production',
+  'root cause', 'fix the bug', 'track down', 'slow query', 'security review', 'security audit',
+  'landing page', 'make it responsive', 'build a component', 'design system', 'update the readme',
+  'write docs', 'write a plan', 'implementation plan', 'execute the plan', 'find a skill',
+  'buat tes', 'tulis tes', 'tambah kolom', 'buat migrasi', 'review kode', 'cari penyebab', 'buat rencana',
+].map((phrase) => [phrase, new RegExp(wordsPattern([phrase]), 'i')]);
+
+// A session is one observation. A phrase associated with every skill a long-lived
+// session opened is weak evidence; compare against how often that skill opens anyway.
+function collectTuning(g, prompts, opened, sources) {
+  const { phrases, rules } = g.tuning;
+  for (const [name, source] of sources) {
+    if (!rules.has(name)) rules.set(name, new Map());
+    const byRule = rules.get(name);
+    if (!byRule.has(source)) byRule.set(source, { hinted: 0, unused: 0 });
+    const row = byRule.get(source);
+    row.hinted++;
+    if (!opened.has(name)) row.unused++;
+  }
+  const short = prompts.filter((p) => p.length <= MAX_HINTED);
+  for (const [phrase, pattern] of PHRASES) {
+    if (!short.some((p) => pattern.test(p))) continue;
+    if (!phrases.has(phrase)) phrases.set(phrase, { total: 0, missed: new Map() });
+    const row = phrases.get(phrase);
+    row.total++;
+    for (const name of opened) if (!sources.has(name)) row.missed.set(name, (row.missed.get(name) ?? 0) + 1);
+  }
+}
+
+export function tuningAdvice(g) {
+  if (!g.tuning) return [];
+  const suggestions = [];
+  for (const [name, rules] of g.tuning.rules) {
+    for (const [source, { hinted, unused }] of rules) {
+      if (unused >= 3 && unused / hinted >= 0.75) suggestions.push({ count: unused,
+        text: `Review ${name}, ${source}: not opened in ${unused}/${hinted} hinted sessions.` });
+    }
+  }
+  for (const [phrase, { total, missed }] of g.tuning.phrases) {
+    for (const [name, count] of missed) {
+      const row = g.skills[name];
+      const baseline = (row.used + row.missed) / g.sessions;
+      if (count >= 3 && count / total >= Math.max(0.8, 2 * baseline)) suggestions.push({ count,
+        text: `Test "${phrase}" for ${name}: opened without a hint in ${count}/${total} sessions containing this phrase.` });
+    }
+  }
+  return suggestions.sort((a, b) => b.count - a.count || a.text.localeCompare(b.text)).slice(0, 10).map((s) => s.text);
+}
+
 // Per kind of session: what today's table would hint, against what the agent opened in that session.
 // A skill counts once per session. hinted = used + unused; missed = opened with no hint.
-export function replay(table, sessions, { tool = 'hermes', fs = cachedFs() } = {}) {
-  const skills = table.skills.filter((s) => s?.enabled && typeof s.name === 'string' && typeof s.path === 'string');
+export function replay(table, sessions, { tool = 'hermes', fs = cachedFs(), tune = false } = {}) {
+  const skills = table.skills.filter((s) => s?.enabled && typeof s.name === 'string' && typeof s.path === 'string' && (Array.isArray(s.tools) ? s.tools : [s.tool]).includes(tool));
   const marks = skills.map((s) => ({ name: s.name, mark: `/${basename(dirname(s.path))}/SKILL.md` }));
   const groups = {};
   for (const s of sessions) {
     const g = (groups[s.kind] ??= { sessions: 0, prompts: 0, hintedPrompts: 0, first: s.day, last: s.day, skills: {} });
-    const row = (n) => (g.skills[n] ??= { used: 0, unused: 0, missed: 0 });
+    const row = (n) => {
+      if (!Object.hasOwn(g.skills, n)) Object.defineProperty(g.skills, n, { enumerable: true, value: { used: 0, unused: 0, missed: 0 } });
+      return g.skills[n];
+    };
     g.sessions++;
     if (s.day < g.first) g.first = s.day;
     if (s.day > g.last) g.last = s.day;
+    const sources = new Map();
     const hinted = new Set(); // the hook names a skill once per session
     for (const p of s.prompts) {
       g.prompts++;
-      const names = pickForPrompt(p, table, { tool, base: s.cwd, skip: hinted, fs, rank: '' })?.names ?? [];
-      if (names.length) g.hintedPrompts++;
-      for (const n of names) hinted.add(n);
+      const hit = pickForPrompt(p, table, { tool, base: s.cwd, skip: hinted, fs });
+      if (!hit) continue;
+      g.hintedPrompts++;
+      for (const d of hit.detail) {
+        hinted.add(d.name);
+        if (tune) sources.set(d.name, d.own ? 'own words' : `rule ${d.rule}${d.alias ? ' via alias' : ''}`);
+      }
     }
     const opened = new Set(s.views.filter((n) => marks.some((m) => m.name === n)));
     for (const m of marks) if (s.reads.some((r) => r.includes(m.mark))) opened.add(m.name);
     for (const n of hinted) row(n)[opened.has(n) ? 'used' : 'unused']++;
     for (const n of opened) if (!hinted.has(n)) row(n).missed++;
+    if (tune) {
+      g.tuning ??= { phrases: new Map(), rules: new Map() };
+      collectTuning(g, s.prompts, opened, sources);
+    }
   }
   return groups;
 }
@@ -98,7 +165,7 @@ export function formatReplay(groups) {
     out.push(
       `${kind} sessions: ${num(g.sessions)} (${g.first} to ${g.last}), ${num(g.prompts)} prompts, ${num(g.hintedPrompts)} with a hint`,
       `  hints: ${num(used + unused)}, opened by the agent: ${num(used)} (${pct(used, used + unused)})`,
-      `  skills the agent opened: ${num(used + missed)}, hinted first: ${num(used)} (${pct(used, used + missed)})`,
+      `  skills the agent opened: ${num(used + missed)}, hinted in session: ${num(used)} (${pct(used, used + missed)})`,
     );
     if (rows.length) {
       const head = ['skill', 'hinted', 'opened', 'not opened', 'opened, no hint'];
@@ -106,6 +173,11 @@ export function formatReplay(groups) {
       const w = head.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i].length)));
       const line = (c) => `  ${c.map((v, i) => (i ? v.padStart(w[i]) : v.padEnd(w[i]))).join('  ')}`.trimEnd();
       out.push(line(head), ...cells.map(line));
+    }
+    if (g.tuning) {
+      const advice = tuningAdvice(g);
+      out.push('  Candidates to review (session associations, not labels; nothing was saved):',
+        ...(advice.length ? advice.map((line) => `    ${line}`) : ['    No repeated signal strong enough.']));
     }
     out.push('');
   }
