@@ -528,3 +528,15 @@ test('a session id with path characters is never used as a file name', () => {
     assert.ok(!existsSync(join(s.home, '.config', 'evil')) && !existsSync(join(s.udir, 'evil')));
   } finally { s.cleanup(); }
 });
+
+test('a smaller hint limit remembers only what was shown; invalid limits fall back to three', () => {
+  const t = { generatedAt: GEN, skills: [1, 2, 3, 4].map((p) => sk(`s${p}`, [['draft']], p)) };
+  const s = setup(t);
+  try {
+    const send = (id, n) => ctxOf(runHook(say(id, 'draft'), { HOME: s.home, SKILL_AUTOROUTE_MAX_HINTS: n }, s.cwd, ['claude']));
+    const ids = (ctx) => [...ctx.matchAll(/(s\d) \(/g)].map((m) => m[1]);
+    assert.deepEqual(ids(send('a', '1')), ['s1']);
+    assert.deepEqual(ids(send('a', '2')), ['s2', 's3']);
+    for (const n of ['0', '4', '1.5', 'bad']) assert.deepEqual(ids(send('b' + n, n)), ['s1', 's2', 's3']);
+  } finally { s.cleanup(); }
+});

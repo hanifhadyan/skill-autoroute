@@ -1,6 +1,6 @@
 {
   "name": "skill-autoroute",
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "Per-prompt skill router hook for Claude Code, Codex and Hermes",
   "keywords": [
     "claude-code",
@@ -36,7 +36,8 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
-    "eval": "node test/eval/run.js"
+    "eval": "node test/eval/run.js",
+    "eval:versions": "node test/eval/versions.js"
   },
   "license": "MIT",
   "dependencies": {

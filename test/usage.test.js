@@ -95,6 +95,7 @@ test('hookReport: 3 log lines on 2 days report 2 days, fires and averages', () =
   ];
   const text = hookReport(table([skill('a')]), log);
   assert.match(text, /3 fires over 2 active days/);
+  assert.match(text, /0: 0, 1: 1, 2: 1, 3: 1/);
   assert.match(text, /1\.5 fires per active day/);
   assert.match(text, /200 chars per fire \(~50 tokens, estimate\)/);
   assert.match(text, /300 chars per active day \(~75 tokens, estimate\)/);

@@ -25,21 +25,35 @@ const isGeneric = (rule) => genericMatch(rule) !== undefined;
 const CONTROL = /[\u0000-\u001f]/;
 const MAX_RULES = 6;
 // Bump when TRIGGER_PROMPT or rule limits change: regenerate then rebuilds every skill's rules.
-export const RULES_VERSION = 5;
+export const RULES_VERSION = 6;
 const showCtl = (p) => p.replace(/[\u0000-\u001f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const words = (s) => String(s ?? '').toLowerCase().match(/[a-z0-9]+/g) ?? [];
 
-// shortcut: no stemming ("pools" will not match "pool"), and ASCII words only, because \b is not Unicode-aware; upgrade by using the AI path.
+// Keep ordinary singular/plural variants of task nouns together. Do not stem
+// arbitrary names (Redis, Postgres, Kubernetes, etc.).
+const TASK_NOUN = /^(column|table|endpoint|webhook|migration|component|request|report|test|diagram|chart|channel|goroutine)s?$/;
+function keyword(w) {
+  if (/^quer(?:y|ies)$/.test(w)) return 'quer(?:y|ies)';
+  if (/^index(?:es)?$/.test(w)) return 'index(?:es)?';
+  const noun = TASK_NOUN.exec(w);
+  return noun ? `${noun[1]}s?` : escapeRe(w);
+}
+
 export function keywordRules(skill) {
   const desc = String(skill?.description ?? '');
-  const at = desc.search(/use when/i);
-  const text = at < 0 ? '' : desc.slice(at + 'use when'.length);
-  const picked = [...new Set([...words(skill?.name), ...words(text)])]
-    .filter((w) => w.length >= MIN_WORD && !STOP_WORDS.has(w))
-    .slice(0, MAX_WORDS);
-  const rules = (picked.length ? [[`\\b(${picked.map(escapeRe).join('|')})\\b`]] : []).filter((r) => !isGeneric(r));
+  const marker = /\b(?:use(?: this skill)? (?:when|for)|triggers? (?:when|on))\b/i.exec(desc);
+  const text = marker ? desc.slice(marker.index + marker[0].length) : '';
+  const picked = new Set();
+  for (const w of [...words(skill?.name), ...words(text)]) {
+    if (w.length < MIN_WORD || w.length > 35 || STOP_WORDS.has(w)) continue;
+    const term = keyword(w);
+    // A noisy word must not discard its useful neighbours or consume one of their slots.
+    if (!isGeneric([`\\b${term}\\b`])) picked.add(term);
+    if (picked.size === MAX_WORDS) break;
+  }
+  const rules = picked.size ? [[`\\b(${[...picked].join('|')})\\b`]] : [];
   return { priority: FALLBACK_PRIORITY, rules };
 }
 
@@ -80,11 +94,12 @@ Lessons from rules that went wrong:
 - Never use .* or .+. To tie a task word to an object word, write ONE pattern with a short bounded gap, task word first: "\\\\b(add|create|drop)\\\\b.{0,20}\\\\b(columns?|tables?)\\\\b" (gap of 10 to 30 characters). Two separate patterns in one rule match words anywhere in the prompt, so they fire when the two words only happen to appear in the same long message. Use that form only when order and distance do not matter.
 - No nested quantifiers like (a+)+. Keep each pattern under 200 characters. JavaScript syntax, no lookbehind.
 - Do not write a pattern that matches almost every prompt. A skill with no clear trigger gets a narrow rule or priority 90 to 100.
-- Rules that only match the skill's own name or jargon never fire: users describe the task, not the skill. Give each skill at least one rule built from the everyday words a user types for that task, with common synonyms and word forms in one group. A planning skill: "\\\\b(write|draft|make)\\\\b.{0,15}\\\\b(plan|roadmap|spec)s?\\\\b". An API skill: "\\\\b(endpoint|api|route|webhook)s?\\\\b". A brainstorming skill: "\\\\b(brainstorm\\\\w*|ideas?|ideate)\\\\b". Pair a common word with a task word in one rule when the word alone is too broad.
-- Most prompts need no skill, and a wrong hint wastes the assistant's context. Fire only when the prompt asks for this skill's task. Build rules as a task word plus an object word within a short gap, such as "\\\\b(write|add|create)\\\\b.{0,15}\\\\bmigrations?\\\". Use a single pattern only for terms that name the task on their own (oauth, goroutine, database migration), never for one everyday word.
+- Rules that only match the skill's own name or jargon never fire: users describe the task, not the skill. Give each skill at least one rule built from the everyday words a user types for that task, with common synonyms and word forms in one group. A planning skill: "\\\\b(write|draft|make)\\\\b.{0,15}\\\\b(plan|roadmap|spec)s?\\\\b". An API skill: "\\\\b(add|create|design|change)\\\\b.{0,25}\\\\b(endpoints?|api routes?|webhooks?)\\\\b". A brainstorming skill: "\\\\b(brainstorm\\\\w*|ideas?|ideate)\\\\b". Pair a common word with a task word in one rule when the word alone is too broad.
+- Most prompts need no skill, and a wrong hint wastes the assistant's context. Fire only when the prompt asks for this skill's task. Build rules as a task word plus an object word within a short gap, such as "\\\\b(write|add|create)\\\\b.{0,15}\\\\bmigrations?\\\\b". Use a single pattern only for terms that name the task on their own (oauth, goroutine, database migration), never for one everyday word.
 - Words people use all the time when chatting with a coding assistant never fire a rule alone: agent, assistant, chat, spec, plan, fix, build, workflow, skill, verify, check, test, run, doc, file, prompt, issue, change.
 - Object word lists must name the things people point at, not only the skill's own terms: files and text (README, docs, text, copy, changelog), data (table, column, field, index), UI (page, landing page, layout, screen, component). Verb lists must include plain verbs (make, add, change, update, write, improve) and outcome words (responsive, mobile, faster, cleaner). For example "polish the README text", "add a column to the users table" and "make this landing page responsive" should each fire the skill for that task.
-- At most 3 skills are shown per prompt, lowest priority number first. Give skills for one stack, file type or tool 10 to 30, and broad process skills (planning, debugging, review, testing) 40 to 70, so the specific skill wins a tie.
+- Cover a second natural phrasing, not just the imperative: object first, a symptom or a desired outcome. Include singular, plural and common verb forms (e.g. crash, crashes, crashing). If the skill description uses another language, cover its task phrases as well as English. Test each rule mentally against both a request and a mere mention: "add a database column" is a migration, "explain what a database is" is not.
+- At most 3 skills are shown per prompt. For similarly specific matches the lowest priority number wins. Give skills for one stack, file type or tool 10 to 30, and broad process skills (planning, debugging, review, testing) 40 to 70, so the specific skill wins a tie.
 
 <${tag}>
 ${lines.join('\n')}

@@ -41,7 +41,7 @@ test('formatReplay: shares, the worst rule first, and a plain line when there is
   } } });
   assert.match(out, /interactive sessions: 4 \(2026-11-20 to 2026-11-22\), 9 prompts, 5 with a hint/);
   assert.match(out, /hints: 8, opened by the agent: 4 \(50%\)/);
-  assert.match(out, /skills the agent opened: 5, hinted first: 4 \(80%\)/);
+  assert.match(out, /skills the agent opened: 5, hinted in session: 4 \(80%\)/);
   assert.ok(out.indexOf('  noisy') < out.indexOf('  quiet'));
   assert.match(out, /^ {2}noisy +5 +1 +4 +0$/m);
   assert.equal(formatReplay({}), 'No recorded sessions with a user prompt.');
@@ -79,4 +79,21 @@ test('hermesSessions: reads prompts and opened skills; skips children, notices a
     new DatabaseSync(join(home, 'other.db')).close();
     await assert.rejects(hermesSessions(join(home, 'other.db')), /could not read the Hermes session store/);
   } finally { cleanup(); }
+});
+
+test('tuning counts sessions, reports only public phrases and specific noisy rules, and never writes', () => {
+  const t = table(skill('qa', 'unmatched'), skill('noisy', 'unmatched', { patterns: [['none'], ['noise']] }));
+  const before = JSON.stringify(t);
+  const sessions = Array.from({ length: 3 }, () => session({ prompts: ['noise privateXYZ write tests', 'write tests'], views: ['qa'] }));
+  const others = Array.from({ length: 4 }, () => session({ prompts: ['hello'] }));
+  const report = (input) => formatReplay(replay(t, input, { fs: FAKE_FS, tune: true }));
+  const out = report([...sessions, ...others]);
+  assert.match(out, /Test "write tests" for qa: opened without a hint in 3\/3/);
+  assert.match(out, /Review noisy, rule 2: not opened in 3\/3/);
+  assert.doesNotMatch(out, /privateXYZ/);
+  assert.doesNotMatch(report(sessions), /Test "write tests"/); // skill is always opened
+  assert.doesNotMatch(report([...sessions.slice(0, 2), ...others]), /Test "write tests"|Review noisy/);
+  assert.doesNotMatch(report([...sessions, ...others, session({ prompts: ['write tests'] })]), /Test "write tests"/);
+  assert.doesNotMatch(formatReplay(replay(t, sessions, { fs: FAKE_FS })), /Candidates to review/);
+  assert.equal(JSON.stringify(t), before);
 });

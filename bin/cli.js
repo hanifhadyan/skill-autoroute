@@ -6,19 +6,19 @@ import * as flow from '../src/flow.js';
 import { STEP_DEFAULTS } from '../src/models.js';
 
 const USAGE = `usage: skill-autoroute <command> [flags]
-commands: install | regenerate | scan | list [<skill>] | set <skill> on|off | words [<skill> [add|remove <word>...]] | status | tokens | replay | bench | uninstall
+commands: install | regenerate | scan | preview <prompt> | list [<skill>] | set <skill> on|off | words [<skill> [add|remove <word>...]] | exclude [<skill> [add|remove <phrase>...]] | status | tokens | replay [--tune] | bench | uninstall
 flags: --yes  --dry-run  --project  --tools claude,codex,hermes  --ai claude|codex|none  --model step=model (repeatable)  --log`;
 
 const COMMANDS = {
-  install: flow.install, regenerate: flow.regenerate, scan: flow.scan, set: flow.setSkill, words: flow.setWords,
-  list: flow.list, status: flow.status, tokens: flow.tokens, replay: flow.replay, bench: flow.bench, uninstall: flow.uninstall,
+  install: flow.install, regenerate: flow.regenerate, scan: flow.scan, set: flow.setSkill, words: flow.setWords, exclude: flow.setExclusions,
+  preview: flow.preview, list: flow.list, status: flow.status, tokens: flow.tokens, replay: flow.replay, bench: flow.bench, uninstall: flow.uninstall,
 };
 
 function options() {
   const { values: v, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      yes: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, project: { type: 'boolean' }, log: { type: 'boolean' },
+      tune: { type: 'boolean' }, yes: { type: 'boolean' }, 'dry-run': { type: 'boolean' }, project: { type: 'boolean' }, log: { type: 'boolean' },
       tools: { type: 'string' }, ai: { type: 'string' }, model: { type: 'string', multiple: true }, help: { type: 'boolean', short: 'h' },
     },
   });
@@ -31,7 +31,7 @@ function options() {
     if (!STEP_DEFAULTS[step] || !name) throw new Error(`--model wants step=model with step one of ${Object.keys(STEP_DEFAULTS).join(', ')}`);
     models[step] = name;
   }
-  return { cmd: positionals[0], args: positionals.slice(1), help: v.help, o: { yes: v.yes, dryRun: v['dry-run'], project: v.project, log: v.log, tools, ai: v.ai, models } };
+  return { cmd: positionals[0], args: positionals.slice(1), help: v.help, o: { tune: v.tune, yes: v.yes, dryRun: v['dry-run'], project: v.project, log: v.log, tools, ai: v.ai, models } };
 }
 
 const unwrap = (v) => { if (p.isCancel(v)) throw new flow.Cancel(); return v; };

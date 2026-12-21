@@ -659,3 +659,55 @@ test('regenerate takes the scope of unchanged skills from the current discovery'
     assert.equal(scope(), undefined, 'enabled for the user again: global');
   } finally { s.cleanup(); }
 });
+
+test('preview merges scopes and shows hook output, size and reasons without writing or calling AI', () => {
+  const s = setup();
+  try {
+    assert.notEqual(s.run('preview').code, 0);
+    assert.equal(s.run('install', '--yes', '--tools', 'claude', '--ai', 'none', '--log').code, 0);
+    const project = join(s.proj, '.skill-autoroute', 'routes.json');
+    mkdirSync(dirname(project), { recursive: true });
+    writeFileSync(join(s.proj, 'SKILL.md'), '# Example');
+    writeFileSync(project, JSON.stringify({ skills: [
+      { name: 'custom', path: 'SKILL.md', enabled: true, tool: 'claude', words: ['rotate keys'] },
+      { name: 'broad', path: 'SKILL.md', enabled: true, tool: 'claude', patterns: [['fix']] },
+    ] }));
+    const prompt = 'fix oauth then rotate keys';
+    const raw = runHook({ prompt }, { HOME: s.home, CLAUDE_PROJECT_DIR: '' }, s.proj, ['claude']);
+    const hint = JSON.parse(raw.stdout).hookSpecificOutput.additionalContext;
+    const before = snapshot(s.home);
+    const r = s.run('preview', '--tools', 'claude', prompt);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes(hint), r.out);
+    assert.ok(r.out.includes(`claude: 2/3 skills, ${hint.length} chars (~${Math.ceil(hint.length / 4)} tokens)`));
+    assert.match(r.out, /custom: own words \(project\)/);
+    assert.match(r.out, /vibe-security: rule 1/);
+    assert.match(r.out, /skipped broad: generic/);
+    assert.match(s.runEnv({ SKILL_AUTOROUTE_MAX_HINTS: '1' }, 'preview', prompt).out, /skipped vibe-security: hint_limit/);
+    assert.match(s.run('preview', '--tools', 'codex', prompt).out, /0\/3 skills, 0 chars/);
+    assert.match(s.run('preview', 'oauth'.repeat(301)).out, /exceeds 1500/);
+    assert.deepEqual(snapshot(s.home), before);
+    assert.deepEqual(s.readCalls(), []);
+  } finally { s.cleanup(); }
+});
+
+test('exclude: add, inspect, preview, rebuild and remove a literal exception', () => {
+  const s = setup();
+  try {
+    const install = () => s.run('install', '--yes', '--tools', 'claude', '--ai', 'none');
+    assert.equal(install().code, 0);
+    assert.equal(s.run('words', 'alpha', 'add', 'deploy').code, 0);
+    assert.notEqual(s.run('exclude', 'alpha', 'add').code, 0);
+    assert.equal(s.run('exclude', 'alpha', 'add', 'docs only').code, 0);
+    assert.match(s.run('exclude').out, /alpha: docs only/);
+    assert.match(s.run('list', 'alpha').out, /Exclude:\s+docs only/);
+    assert.match(s.run('preview', 'deploy docs only').out, /skipped alpha: excluded/);
+    assert.match(s.runEnv({ SKILL_AUTOROUTE_MAX_CHARS: '12' }, 'preview', 'deploy').out, /skipped alpha: char_budget/);
+    assert.equal(s.run('regenerate', '--yes').code, 0);
+    assert.match(s.run('exclude', 'alpha').out, /docs only/);
+    assert.equal(install().code, 0);
+    assert.match(s.run('preview', 'deploy docs only').out, /skipped alpha: excluded/);
+    assert.equal(s.run('exclude', 'alpha', 'remove', 'docs only').code, 0);
+    assert.match(s.run('preview', 'deploy docs only').out, /alpha: own words/);
+  } finally { s.cleanup(); }
+});

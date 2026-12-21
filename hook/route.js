@@ -11,7 +11,7 @@ const MAX_HINTS = 3;
 // A prompt longer than this is a brief or a paste, not a request: an orchestrator's worker brief, a document, a log.
 // It holds so many words that most rules fit it, and in recorded sessions agents opened under one in ten of the
 // skills hinted for such prompts. It gets no hints from the hook; `suggest` still answers for it.
-const MAX_HINTED = 1500;
+export const MAX_HINTED = 1500;
 const MAX_PATTERN = 300; // same limit as src/validate.js
 const MAX_NAME = 100;
 const MAX_WORDS = 20; // own trigger words per skill (`skill-autoroute words`)
@@ -109,33 +109,67 @@ export function hasNestedQuantifier(src) {
 
 // Project tables are untrusted (they arrive with a git clone), so every table is re-checked here: long or nested
 // patterns are skipped. The hook cannot time a pattern; the 20000-character prompt cap is the backstop.
-const compile = (src) => {
+const compile = (src, global) => {
   if (typeof src !== 'string' || !src || src.length > MAX_PATTERN || hasNestedQuantifier(src)) return null;
-  try { return new RegExp(src, 'i'); } catch { return null; }
+  try { return new RegExp(src, global ? 'ig' : 'i'); } catch { return null; }
 };
 
-// A rule fits when all its patterns match; a rule with a skipped pattern never fits. Returns null, or
-// { rules, pats, chars } for the fitting rules (pats/chars: the best rule's pattern count and matched characters).
-// `all` false stops at the first fitting rule (priority ranking only needs a boolean); true counts every rule.
-function fits(rules, text, all = false) {
-  if (!Array.isArray(rules)) return null;
-  let best = null;
-  for (const rule of rules) {
-    if (!Array.isArray(rule) || !rule.length) continue;
-    let chars = 0;
-    for (const src of rule) {
-      const re = compile(src);
-      const m = re && re.exec(text);
-      if (!m) { chars = -1; break; }
-      chars += m[0].length;
+// A generic action is useful in an AND rule, not as the only evidence for a skill.
+// Test the actual match, not the regex source: /build|webpack/ still works for webpack.
+const GENERIC = /^(?:add|build|change|check|create|fix|implement|improve|make|run|update|write|features?|buat|tambah|ubah|fitur)$/i;
+const NEGATED = /\b(?:do not|don['’]t|never|no need to|jangan)\s+$/i;
+function weakReason(m, text, single) {
+  const word = m[0].trim();
+  if (NEGATED.test(text.slice(Math.max(0, m.index - 24), m.index))) return 'negated';
+  if (!single) return null;
+  if (!word || GENERIC.test(word)) return 'generic';
+  if (/^go$/i.test(word) && /^\s+(?:ahead|with|back|on|to|for)\b/i.test(text.slice(m.index + m[0].length))) return 'generic';
+  return null;
+}
+
+// Patterns in one rule are ANDed. Don't report a rejection unless all of them matched.
+function matchRule(rule, text, adaptive) {
+  let chars = 0, rejected = null, first = '', phrase = false;
+  for (const src of rule) {
+    const re = compile(src, adaptive);
+    let m = re && re.exec(text);
+    if (!m) return null;
+    if (adaptive) {
+      // Look past a weak occurrence for a later positive one. Never loop on an empty match.
+      let weak;
+      while ((weak = weakReason(m, text, rule.length === 1))) {
+        const next = m[0] && re.exec(text);
+        if (!next) { rejected = weak; break; }
+        m = next;
+      }
+      const clue = m[0].trim().toLowerCase();
+      first ||= clue;
+      if (clue && (clue !== first || /\S\s+\S/.test(clue))) phrase = true;
     }
-    if (chars < 0) continue;
-    best ||= { rules: 0, pats: 0, chars: 0 };
-    best.rules++;
-    if (rule.length > best.pats || (rule.length === best.pats && chars > best.chars)) { best.pats = rule.length; best.chars = chars; }
-    if (!all) return best;
+    chars += m[0].length;
   }
-  return best;
+  if (adaptive && !phrase && (!first || GENERIC.test(first))) rejected ??= 'generic';
+  return { chars, phrase, rejected };
+}
+
+// Priority stops at the first match; score counts every rule. Adaptive prefers a
+// phrase or multiple clues. Repeated matches on one word buy no extra weight.
+function fits(rules, text, rank) {
+  if (!Array.isArray(rules)) return null;
+  let best = null, rejected = null, count = 0;
+  for (const [index, rule] of rules.entries()) {
+    if (!Array.isArray(rule) || !rule.length) continue;
+    const hit = matchRule(rule, text, rank === 'adaptive');
+    if (!hit) continue;
+    if (hit.rejected) { rejected ??= hit.rejected; continue; }
+    if (rank === 'priority' || hit.phrase) return { index, phrase: hit.phrase };
+    if (rank === 'adaptive') { best ??= { index, phrase: false }; continue; }
+    if (!best || rule.length > best.pats || (rule.length === best.pats && hit.chars > best.chars)) {
+      best = { index, phrase: false, pats: rule.length, chars: hit.chars };
+    }
+    best.rules = ++count;
+  }
+  return best ?? (rejected ? { rejected } : null);
 }
 // Score ranking: own-words hit dominates, then rules that fit and patterns in the best rule, then matched characters.
 const score = (own, f) => own * 1e9 + (f ? (f.rules + f.pats) * 1e4 + Math.min(f.chars, 9999) : 0);
@@ -147,7 +181,7 @@ export function wordsPattern(words) {
   if (!ok.length) return null;
   return `(?<!\\w)(${ok.map((w) => w.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')).join('|')})(?!\\w)`;
 }
-const ownFits = (s, text) => { const src = wordsPattern(s.words); return Boolean(src && new RegExp(src, 'i').test(text)); };
+const literalFits = (words, text) => { const src = wordsPattern(words); return Boolean(src && new RegExp(src, 'i').test(text)); };
 
 // Stale: a table skill whose SKILL.md is gone or newer than the table (project entries: gone only, since a clone or
 // pull resets file times past the committed generatedAt), plus a skill folder in a root that the table
@@ -195,28 +229,122 @@ const inProject = (s, here, fs) => !Array.isArray(s.projects) || s.projects.some
   return here.some((h) => h === root || h.startsWith(root + sep));
 });
 
-export function pick(prompt, table, { tool, base, skip, fs = FS, rank = process.env.SKILL_AUTOROUTE_RANK } = {}) {
+export function hintLimit() {
+  const n = Number(process.env.SKILL_AUTOROUTE_MAX_HINTS);
+  return Number.isInteger(n) && n >= 1 && n <= MAX_HINTS ? n : MAX_HINTS;
+}
+
+// A topic in the prompt can break a tie between two strong matches (e.g.
+// database vs. a stack-specific skill). A name alone never creates a match.
+function relevance(own, s, f, topics, rank) {
+  if (rank === 'score') return score(own, f);
+  if (own) return 3;
+  if (rank === 'priority' || !f.phrase) return 0;
+  const parts = s.name.slice(0, MAX_NAME).toLowerCase().split(/[^a-z0-9]+/);
+  return parts.some((w) => topics.has(w) && !GENERIC.test(w)) ? 2 : 1;
+}
+
+// Optional local concept matching: translate common task language, then require an
+// existing rule to fit. Never translate names, paths, literal user rules or exclusions.
+const ALIASES = new Map(Object.entries({
+  tambah: 'add', tambahkan: 'add', buat: 'create', buatkan: 'create', bikin: 'create', ubah: 'change',
+  perbarui: 'update', tulis: 'write', tuliskan: 'write', tinjau: 'review', ulas: 'review',
+  perbaiki: 'fix', selidiki: 'investigate', kenapa: 'why', gagal: 'failing', lambat: 'slow',
+  pengujian: 'tests', tes: 'tests', 'uji unit': 'unit tests', 'basis data': 'database',
+  migrasi: 'migration', kolom: 'column', tabel: 'table', halaman: 'page', komponen: 'component',
+  keamanan: 'security', kode: 'code', 'permintaan tarik': 'pull request', deskripsi: 'description',
+  'pull request summary': 'pull request description', 'ship to production': 'deploy to production',
+  'roll out to': 'deploy to', 'track down': 'debug', 'unit checks': 'unit tests',
+}));
+const ALIAS = new RegExp(`\\b(?:${[...ALIASES.keys()].sort((a, b) => b.length - a.length).join('|')})\\b`, 'gi');
+const MARKERS = [['artisan', 'laravel'], ['go.mod', 'go'], ['Cargo.toml', 'rust'], ['manage.py', 'django'],
+  ['next.config.js', 'next'], ['next.config.ts', 'next'], ['next.config.mjs', 'next'], ['angular.json', 'angular'],
+  ['pyproject.toml', 'python'], ['tsconfig.json', 'typescript'], ['Gemfile', 'ruby'], ['pubspec.yaml', 'flutter']];
+const STACKS = new Set(MARKERS.map(([, name]) => name).concat('react', 'vue', 'java', 'golang', 'php'));
+const stackOf = (name) => name.toLowerCase().split(/[^a-z0-9]+/).filter((w) => STACKS.has(w)).map((w) => w === 'golang' ? 'go' : w);
+
+// Only reorder actual matches. An explicit technology beats a follow-up, which beats a
+// project marker. Reuse the last hinted name; never store or replay conversation text.
+function preferStack(candidates, text, base, fs, skip) {
+  if (candidates.length < 2) return;
+  let stacks = stackOf(text);
+  let reason = 'prompt';
+  if (!stacks.length && skip?.size && /^(?:now|next|then|also|sekarang|lalu|selanjutnya)\b/i.test(text.trimStart())) {
+    stacks = stackOf([...skip].at(-1));
+    reason = 'session';
+  }
+  if (!stacks.length && base) {
+    stacks = MARKERS.filter(([file]) => fs.mtime(join(base, file)) !== null).map(([, name]) => name);
+    reason = 'project';
+  }
+  for (const c of candidates) if (!c.own && stackOf(c.s.name).some((w) => stacks.includes(w))) c.context = reason;
+}
+
+const HINT_PREFIX = 'Skills that fit this work (read each SKILL.md before you start): ';
+const hintPart = (s) => `${shownName(s.name)} (${s.path.replace(/[\u0000-\u001f\u007f-\u009f]/g, '')})`;
+export function hintBudget() {
+  const n = Number(process.env.SKILL_AUTOROUTE_MAX_CHARS);
+  return Number.isSafeInteger(n) && n > 0 ? n : Infinity;
+}
+
+// One selection pass for live hints, suggest and diagnostics. Never put matched text in a report.
+export function pick(prompt, table, { tool, base, skip, skipList, fs = FS, suppressed, max = MAX_HINTS, budget = hintBudget(), context = process.env.SKILL_AUTOROUTE_CONTEXT === '1', aliases = process.env.SKILL_AUTOROUTE_ALIASES === '1', rank = process.env.SKILL_AUTOROUTE_RANK } = {}) {
+  if (rank !== 'score' && rank !== 'priority') rank = 'adaptive';
   const text = String(prompt).slice(0, MAX_PROMPT);
+  // Try common formatting variants only on a miss. Preserve punctuation in exact
+  // triggers (e.g. command flags), and don't join separate lines into a phrase.
+  const plain = rank === 'adaptive' ? text.replace(/(?<=[a-z])[-‐‑](?=[a-z])/gi, ' ').replace(/[ \t]+/g, ' ') : text;
+  const translated = aliases && rank === 'adaptive' ? plain.replace(ALIAS, (w) => ALIASES.get(w.toLowerCase())).slice(0, MAX_PROMPT) : plain;
+  const topics = rank === 'adaptive' ? new Set(text.toLowerCase().match(/\b[a-z][a-z0-9]{3,}\b/g)) : null;
   const here = places(base, fs);
   const ok = (v) => typeof v === 'string' && v !== '';
-  const seen = new Set();
-  const hits = table.skills
-    .filter((s) => s && s.enabled && ok(s.name) && ok(s.path) && /[\\/]SKILL\.md$/.test(s.path) && (!tool || (Array.isArray(s.tools) ? s.tools : [s.tool]).includes(tool)) && inProject(s, here, fs))
-    .map((s) => ({ s, own: ownFits(s, text) }))
-    .map((e) => (rank === 'score' ? { ...e, f: fits(e.s.patterns, text, true) } : e))
-    .filter((e) => (e.own || (rank === 'score' ? e.f : fits(e.s.patterns, text))) && fs.mtime(e.s.path) !== null)
-    .sort(rank === 'score'
-      ? (a, b) => (score(b.own, b.f) - score(a.own, a.f)) || ((a.s.priority ?? 1e9) - (b.s.priority ?? 1e9)) || (a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : 0)
-      : (a, b) => (b.own - a.own) || ((a.s.priority ?? 1e9) - (b.s.priority ?? 1e9)))
-    .map(({ s }) => s)
-    .filter((s) => !seen.has(s.name) && seen.add(s.name) && !skip?.has(s.name))
-    .slice(0, MAX_HINTS);
+  const omit = (s, reason_code) => {
+    if (suppressed && suppressed.length < 20) suppressed.push({ id: shownName(s.name), reason_code });
+  };
+  const candidates = [];
+  for (const s of table.skills) {
+    if (!s?.enabled || !ok(s.name) || !ok(s.path) || !/[\\/]SKILL\.md$/.test(s.path)) continue;
+    if ((tool && !(Array.isArray(s.tools) ? s.tools : [s.tool]).includes(tool)) || !inProject(s, here, fs)) continue;
+    const own = literalFits(s.words, text);
+    let f = null;
+    if (!own || rank === 'score') {
+      f = fits(s.patterns, text, rank);
+      if (plain !== text && (!f || f.rejected)) f = fits(s.patterns, plain, rank) ?? f;
+      if (translated !== plain && (!f || f.rejected)) {
+        const alt = fits(s.patterns, translated, rank);
+        if (alt && !alt.rejected) f = { ...alt, alias: true };
+      }
+    }
+    if ((!own && !f) || fs.mtime(s.path) === null) continue;
+    if (literalFits(s.exclude, text)) { omit(s, 'excluded'); continue; }
+    if (f?.rejected) { omit(s, f.rejected); continue; }
+    candidates.push({ s, own, f, relevance: relevance(own, s, f, topics, rank) });
+  }
+  const limit = Math.min(hintLimit(), max);
+  const seen = new Set(), hits = [], detail = [];
+  if (context && rank === 'adaptive') preferStack(candidates, text, base, fs, skip);
+  let out = HINT_PREFIX;
+  candidates.sort((a, b) => Number(Boolean(a.f?.alias)) - Number(Boolean(b.f?.alias)) || b.relevance - a.relevance
+    || Number(Boolean(b.context)) - Number(Boolean(a.context)) || ((a.s.priority ?? 1e9) - (b.s.priority ?? 1e9))
+    || (rank === 'priority' ? 0 : a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : 0));
+  for (const { s, own, f, context } of candidates) {
+    const reason = seen.has(s.name) ? 'duplicate_name' : skipList?.has(s.name) ? 'skip_list'
+      : skip?.has(s.name) ? 'seen_in_session' : hits.length >= limit ? 'hint_limit' : null;
+    seen.add(s.name);
+    if (reason) { omit(s, reason); continue; }
+    const part = (hits.length ? '; ' : '') + hintPart(s);
+    if (out.length + part.length + 1 > budget) { omit(s, 'char_budget'); continue; }
+    out += part;
+    hits.push(s);
+    detail.push({ ...(f?.alias ? { alias: true } : {}), ...(context ? { context } : {}), name: s.name, path: s.path, own, rule: own ? null : f.index + 1,
+      scope: s.project || Array.isArray(s.projects) ? 'project' : 'global' });
+  }
   if (!hits.length) return null;
-  const safe = (v) => v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
-  let out = 'Skills that fit this work (read each SKILL.md before you start): ' + hits.map((s) => `${shownName(s.name)} (${safe(s.path)})`).join('; ') + '.';
+  out += '.';
   const n = staleCount(table, fs);
-  if (n) out += `\n${n} skill${n === 1 ? '' : 's'} changed since the last generate. Run: npx skill-autoroute regenerate`;
-  return { out, count: hits.length, names: hits.map((s) => s.name), detail: hits.map((s) => ({ name: s.name, path: s.path, own: ownFits(s, text), scope: Array.isArray(s.projects) ? 'project' : 'global' })) };
+  const note = `\n${n} skill${n === 1 ? '' : 's'} changed since the last generate. Run: npx skill-autoroute regenerate`;
+  if (n && out.length + note.length <= budget) out += note;
+  return { out, count: hits.length, names: hits.map((s) => s.name), detail };
 }
 
 export const route = (prompt, table, opts) => pick(prompt, table, opts)?.out ?? null;
@@ -339,23 +467,10 @@ function suggestJson(udir, args, i) {
   const skipList = new Set(strs(policy.skip));
   const base = process.env.CLAUDE_PROJECT_DIR || process.cwd();
   const table = loadTable(udir, base);
-  const hit = table && pick(text, table, { tool, base, skip: new Set([...skipList, ...known]) });
-  const detail = hit ? hit.detail.slice(0, max) : [];
-  const selected = detail.map((d) => ({ id: shownName(d.name), path: d.path, scope: d.scope, reason_code: d.own ? 'own_words' : 'pattern' }));
-  // Suppressed: skills that matched this text but were left out for a reason that is cheap to know.
   const suppressed = [];
-  if (table) {
-    const here = places(base, FS);
-    const names = new Set();
-    for (const s of table.skills) {
-      if (!s.enabled || typeof s.name !== 'string' || !s.name || typeof s.path !== 'string' || !/[\\/]SKILL\.md$/.test(s.path)) continue;
-      if ((tool && !(Array.isArray(s.tools) ? s.tools : [s.tool]).includes(tool)) || !inProject(s, here, FS)) continue;
-      if (!(ownFits(s, text) || fits(s.patterns, text)) || FS.mtime(s.path) === null) continue;
-      const reason_code = names.has(s.name) ? 'duplicate_name' : skipList.has(s.name) ? 'skip_list' : known.has(s.name) ? 'seen_in_session' : null;
-      names.add(s.name);
-      if (reason_code && suppressed.length < 20) suppressed.push({ id: shownName(s.name), reason_code });
-    }
-  }
+  const hit = table && pick(text, table, { tool, base, skipList, skip: known, max, suppressed });
+  const detail = hit?.detail ?? [];
+  const selected = detail.map((d) => ({ id: shownName(d.name), path: d.path, scope: d.scope, reason_code: d.own ? 'own_words' : d.alias ? 'alias' : 'pattern' }));
   // crypto loads only here: a static import adds ~5 ms to every prompt's cold start.
   const routing_version = createRequire(import.meta.url)('node:crypto').createHash('sha256').update(`${table?.generatedAt}${table?.skills.length}`).digest('hex').slice(0, 12);
   done({ status: selected.length ? 'ok' : 'no_match', selected, suppressed, routing_version });

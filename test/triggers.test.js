@@ -209,3 +209,20 @@ test('R30: topic words survive the generic-prompt guard', async () => {
   assert.deepEqual(r.rejected, []);
   assert.deepEqual(r.bySkill.get('alpha').rules, [['\\bmerge\\b'], ['\\bthink\\b']]);
 });
+
+test('keyword fallback keeps useful neighbours of a rejected word and matches task noun forms', async () => {
+  for (const lead of ['Use this skill when', 'Use for', 'Triggers on']) {
+    const { rules } = keywordRules({ name: 'continue', description: `${lead} checking indexes, queries and migrations.` });
+    for (const text of ['query', 'index', 'migration', 'queries', 'indexes', 'migrations']) assert.ok(matches(rules, text), text);
+    assert.ok(!matches(rules, 'continue'));
+    assert.deepEqual((await validateRules(rules)).rejected, []);
+  }
+  const k = keywordRules({ name: 'redis', description: 'Use when checking kubernetes.' });
+  assert.ok(!matches(k.rules, 'redi or kubernete'));
+});
+
+test('AI trigger examples are escaped JSON strings, not backspace characters', () => {
+  const prompt = TRIGGER_PROMPT([]);
+  assert.ok(!prompt.includes('\x08'));
+  assert.ok(prompt.includes('migrations?\\\\b"'));
+});
